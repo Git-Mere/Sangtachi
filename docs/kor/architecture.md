@@ -1543,6 +1543,7 @@ Sangtachi/
 | DynamoDB local | 제어 서버 로컬 시험의 저장소. Docker 컨테이너로 띄운다 | **승인됨.** 시험 전용 (ADR 0014) |
 | Qt | 최소 GUI의 창, 위젯, 이벤트 루프. 범위는 `spec.md` FR-15 | **승인됨.** 제품 의존성이라 승인 주체는 교수다 |
 | matplotlib | `experiments.md` 그래프 그리기. `tools/tm-plot` 만 쓰고 배포하는 프로세스는 import 하지 않는다 | **승인됨.** 분석 전용 ([ADR 0042](decisions/0042-실측-그래프는-분석-도구가-그린다.md)) |
+| mineflayer | 인원 확대 측정의 Minecraft 봇 부하. 측정 도구만 쓰고 제품은 쓰지 않는다 | **승인됨.** 시험 전용 ([ADR 0044](decisions/0044-인원-확대의-호스트-비용-측정과-판정-기준.md)) |
 | Amazon DynamoDB | 방·피어 상태와 지표의 영속 저장 | 외부 관리형 서비스 |
 | Amazon CloudWatch | 텔레메트리 지표의 집계와 대시보드(3.4 텔레메트리 서비스) | 외부 관리형 서비스 |
 

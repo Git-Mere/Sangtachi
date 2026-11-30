@@ -1690,6 +1690,7 @@ The two language trees hold the same files. When editing a document, modify both
 | DynamoDB local | Store for local tests of the control server. Run as a Docker container | **Approved.** Test only (ADR 0014) |
 | Qt | Window, widgets, and event loop of the minimum GUI. `spec.md` FR-15 owns the scope | **Approved.** It is a product dependency, so the instructor approves |
 | matplotlib | Drawing the `experiments.md` graphs. Only `tools/tm-plot` uses it, and the deployed processes do not import it | **Approved.** Analysis only ([ADR 0042](decisions/0042-experiment-graphs-drawn-by-analysis-tool.md)) |
+| mineflayer | Minecraft bot load for the larger-room measurement. Only the measurement tools use it; the product does not | **Approved.** Test only ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) |
 | Amazon DynamoDB | Persistent storage of room/peer state and metrics | External managed service |
 | Amazon CloudWatch | Aggregation and dashboards for telemetry metrics (3.4 Telemetry Service) | External managed service |
 

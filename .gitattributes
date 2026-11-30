@@ -1,0 +1,2 @@
+# 기기 G 로 그대로 복사해 bash 가 돈다. CRLF 면 돌지 않는다.
+tools/host-cost/*.sh text eol=lf

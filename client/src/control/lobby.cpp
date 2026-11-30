@@ -289,10 +289,6 @@ bool contains(const std::vector<std::uint32_t>& ids, std::uint32_t id) noexcept 
     return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
-void erase_id(std::vector<std::uint32_t>& ids, std::uint32_t id) {
-    ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
-}
-
 // 방 안의 이름 유일성은 대소문자를 무시한다 (control_plane.md 2.7). 이름은 ASCII 다.
 bool same_name(std::string_view a, std::string_view b) noexcept {
     const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };

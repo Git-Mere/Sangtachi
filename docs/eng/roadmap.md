@@ -1484,7 +1484,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Control plane TLS and caller authentication | The limits v1 accepts are in [`control_plane.md`](control_plane.md) 1.2 Trust Assumptions |
 | Windows installer | |
 | Automatic reconnection | |
-| Virtual network with 6 or more parties | One room caps at 5 ([ADR 0006](decisions/0006-star-topology-no-relay.md)). Above that, the router structure has to be extended |
+| Virtual network with 6 or more parties | One room caps at 5 ([ADR 0006](decisions/0006-star-topology-no-relay.md)). See "Stretch 2" below ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) |
 | UDP-based game validation | Further proof that the tunnel is game-agnostic |
 | macOS client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting. `platform/posix` is the place macOS would share ([ADR 0035](decisions/0035-linux-console-client.md)) |
 | Mobile client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting |
@@ -1495,7 +1495,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Order | Item | To decide before starting |
 |:---:|------|------------------|
 | 1 | Room admission control | Nothing. ADR 0043 decided it |
-| 2 | Virtual network with 6 or more parties | The new `MAX_PEERS`. Measure the host's cost first and decide from it. Write the criteria in an ADR before measuring |
+| 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. The new `MAX_PEERS` is decided after measuring |
 | 3 | GUI polish | The boundary with "advanced GUI" in the [`spec.md`](spec.md) exclusion list. Write it in an ADR |
 | 4 | Encryption and peer authentication | Whether to do it, and the crypto library. The library is a product dependency and needs instructor approval (`spec.md` NFR-5). If not done, go only as far as a design ADR |
 
@@ -1515,6 +1515,25 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 - `lobby-check` cases in `scripts/test.ps1 -Full`. Before acceptance the player does not receive the host's candidates. A rejected participant's seat frees at once. A locked room gives `room_locked`. Accepting just before the approval window ends still connects within the player's deadline
 - One field run. A Linux console host and a Windows GUI player, from acceptance to a Minecraft connection
 - During that field run, DynamoDB usage stays at or below the provisioned capacity in [`control_plane.md`](control_plane.md) 7.6 and throttles are 0. The method is the same as the CloudWatch table metrics item in the Phase 3 verification "Deployment" group
+
+### Stretch 2: Virtual network with 6 or more parties
+
+The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the criteria, and the rule for choosing the value belong to [ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md).
+
+**Work.**
+
+- Measurement rig: tools that start console players and Minecraft bots in network namespaces on device `G`, a host CPU sampler, and a judging script. Under `tools/`
+- Measure each N with the measurement build and the measurement control server. Graphs use the Phase 9 analysis tools
+- With the candidate value, measure concurrent join and one room's `Query` RCU on the real table. It writes and deletes test items, so only after the owner approves
+- Record the chosen value `M` in a new ADR. Change `MAX_PEERS` in [`protocol.md`](protocol.md) chapter 3 first, then its copies and descriptions. Also change [`spec.md`](spec.md) FR-4
+
+**Verification.**
+
+- The measurement results are judged by ADR 0044's criteria, and that judgment is in `M`'s ADR
+- Client and server unit tests. After the participant pool fills `M - 1` seats, the next join is `room_full`. `ROSTER` encodes and decodes correctly with `M` members
+- Real table. `M - 1` players joining at once all get in within the retries. One room's `Query` RCU is within the provisioned capacity in [`control_plane.md`](control_plane.md) 7.6, or the capacity has been raised
+- A `lobby-check` case with capacity `M` in `scripts/test.ps1 -Full`
+- Hole punching is claimed only up to the head count measured with real devices. That field run happens in the stretch field-run batch
 
 ---
 

@@ -9,8 +9,9 @@
   와 room_id 재추첨, NONCE# 다시 읽기)은 부르는 쪽(ops)이 결과를 보고 한다
 - 결과는 작은 값으로 돌려준다. 문자열 상수, dict, RoomView. boto3 응답을 그대로 넘기지 않는다
 - 저장소가 돌려준 숫자(Decimal)는 int 로 바꾼다. 항목 표의 속성이 없거나 형이 다르면 판정 불가이고
-  OpError("internal") 이다. 예외는 6.3 의 둘이다. PEER# 의 candidates 가 없으면 빈 목록이고, 4.6 서버
-  회수가 읽는 자리(query_room(lenient=True))는 읽지 못한 PEER# 를 따로 넘겨 부르는 쪽이 건너뛰게 한다
+  OpError("internal") 이다. 예외는 6.3 이 적었다. ROOM 의 locked 가 없으면 거짓이고, PEER# 의 candidates 가
+  없으면 빈 목록이고, 4.6 서버 회수가 읽는 자리(query_room(lenient=True))는 읽지 못한 PEER# 를 따로 넘겨
+  부르는 쪽이 건너뛰게 한다
 
 쓰기 주입점. on_write(phase, label, sk) 를 쓰기 직전("before")과 쓰기가 성공한 직후("after")에
 부른다. 조건이 실패한 쓰기에는 "after" 를 부르지 않는다. 기본값은 아무것도 하지 않는다. 시험은
@@ -85,6 +86,7 @@ _JOIN_PRIORITY = (_ROOM_CHECK, _NAME, _VIP, _PEER)
 _CREATE_PRIORITY = (_ROOM_PUT,)
 _CONFIRM_PRIORITY = (_PEER_CHECK, _PAIR)
 _DELETE_PRIORITY = (_PEER,)
+_REJECT_PRIORITY = (_PAIR, _PEER)   # 어느 조건이 실패해도 지우지 않는다. 오류가 아니다 (4.6)
 
 _CCF = "ConditionalCheckFailed"
 _NO_FAILURE = "None"
@@ -94,7 +96,8 @@ WriteHook = Callable[[str, str, str], None]
 # 6.3 쓰기 표의 조건식. 이 파일 밖에 두지 않는다 (7.1).
 _IF_ABSENT = "attribute_not_exists(pk)"
 _IF_EXISTS = "attribute_exists(pk)"
-_JOIN_ROOM_IF = "attribute_exists(pk) AND expires_at_ms > :now"
+_JOIN_ROOM_IF = ("attribute_exists(pk) AND expires_at_ms > :now AND "
+                 "(attribute_not_exists(#locked) OR #locked = :false)")
 _REGISTER_IF = "attribute_exists(pk) AND peer_token = :t"
 _RECLAIM_IF = ("attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff")
 _CONFIRM_HOST_IF = "attribute_exists(pk) AND size(candidates) > :zero"
@@ -184,6 +187,12 @@ def _to_str(value: object) -> str:
     raise _Unreadable
 
 
+def _to_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise _Unreadable
+
+
 def _to_candidates(value: object) -> list[dict]:
     if not isinstance(value, list):
         raise _Unreadable
@@ -233,6 +242,13 @@ def _convert(item: Mapping, attrs: Mapping[str, Callable]) -> dict:
     return out
 
 
+def _convert_room(item: Mapping) -> dict:
+    out = _convert(item, _ROOM_ATTRS)
+    # 6.3 예외. 잠금 전에 만든 방과 한 번도 잠그지 않은 방은 locked 가 없다. 거짓이다.
+    out["locked"] = _to_bool(item["locked"]) if "locked" in item else False
+    return out
+
+
 def _convert_peer(item: Mapping) -> dict:
     out = _convert(item, _PEER_ATTRS)
     # 6.3 예외 1. 후보를 아직 등록하지 않은 피어(5.3 joined)는 속성이 없다. 빈 목록이다.
@@ -274,6 +290,8 @@ class RoomView:
     names: dict[str, int] = field(default_factory=dict)         # 이름 키 -> peer_id. 회수가 peer_id 로 찾는다 (4.6)
     pairs: dict[str, dict] = field(default_factory=dict)        # PAIR#<lo>-<hi> -> 항목
     unreadable_peers: list[dict] = field(default_factory=list)  # lenient 일 때만 찬다
+    # lenient 일 때만 찬다. client_nonce 하나만 읽지 못한 PEER# 의 peer_id -> virtual_ip. 4.6 회수와 거절의 예외다
+    nonce_unreadable: dict[int, str] = field(default_factory=dict)
     sks: list[str] = field(default_factory=list)                # 이 파티션의 모든 sk. 갱신 쓰기의 목록
 
 
@@ -355,9 +373,14 @@ class Store:
         return {"Put": {"TableName": self.table, "Item": self._values({"pk": pk, "sk": sk, **values}),
                         "ConditionExpression": condition}}
 
-    def _check(self, pk: str, sk: str, condition: str, values: Mapping) -> dict:
-        return {"ConditionCheck": {"TableName": self.table, "Key": self._key(pk, sk),
-                                   "ConditionExpression": condition, "ExpressionAttributeValues": self._values(values)}}
+    def _check(self, pk: str, sk: str, condition: str, values: Mapping | None = None,
+               names: Mapping[str, str] | None = None) -> dict:
+        op = {"TableName": self.table, "Key": self._key(pk, sk), "ConditionExpression": condition}
+        if values:
+            op["ExpressionAttributeValues"] = self._values(values)
+        if names:
+            op["ExpressionAttributeNames"] = dict(names)
+        return {"ConditionCheck": op}
 
     def _delete(self, pk: str, sk: str, condition: str | None = None, values: Mapping | None = None) -> dict:
         op = {"TableName": self.table, "Key": self._key(pk, sk)}
@@ -381,12 +404,12 @@ class Store:
             raise _internal("NONCE# 항목을 읽을 수 없다") from None
 
     def get_room(self, room_id: str) -> dict | None:
-        """ROOM GetItem. {created_at_ms, expires_at_ms, host_peer_id, ttl} 이나 None."""
+        """ROOM GetItem. {created_at_ms, expires_at_ms, host_peer_id, ttl, locked} 이나 None."""
         resp = self.client.get_item(TableName=self.table, Key=self._key(room_id, ROOM_SK), ConsistentRead=True)
         if "Item" not in resp:
             return None
         try:
-            return _convert(self._plain(resp["Item"]), _ROOM_ATTRS)
+            return _convert_room(self._plain(resp["Item"]))
         except _Unreadable:
             raise _internal("ROOM 항목을 읽을 수 없다") from None
 
@@ -414,7 +437,7 @@ class Store:
         try:
             kind = sk_kind(sk)
             if kind == ROOM_SK:
-                view.room = _convert(item, _ROOM_ATTRS)
+                view.room = _convert_room(item)
             elif kind == "PEER":
                 try:
                     peer = _convert_peer(item)
@@ -422,6 +445,7 @@ class Store:
                     if not lenient:
                         raise
                     view.unreadable_peers.append(_loose_peer(item))
+                    self._note_nonce_only(view, item)
                 else:
                     view.peers[peer["peer_id"]] = peer
             elif kind == "VIP":
@@ -432,6 +456,18 @@ class Store:
                 view.pairs[sk] = _convert(item, _PAIR_ATTRS)
         except _Unreadable:
             raise _internal("방 항목을 읽을 수 없다") from None
+
+    @staticmethod
+    def _note_nonce_only(view: RoomView, item: dict) -> None:
+        """읽지 못한 것이 client_nonce 하나뿐이면 view.nonce_unreadable 에 적는다 (6.3 형 규칙의 예외).
+
+        읽지 못한 PEER# 만 여기 온다. client_nonce 를 빈 문자열로 바꿔 읽히면 나머지는 다 읽을 수 있는 것이다.
+        """
+        try:
+            rest = _convert_peer({**item, "client_nonce": ""})
+        except _Unreadable:
+            return
+        view.nonce_unreadable[rest["peer_id"]] = rest["virtual_ip"]
 
     # ------------------------------------------------------------ 쓰기 (6.3 쓰기 표)
 
@@ -479,7 +515,7 @@ class Store:
         claim = {"peer_id": peer_id, "ttl": ttl}
         nonce = {"room_id": room_id, "peer_id": peer_id, "ttl": ttl}
         items = [
-            self._check(room_id, ROOM_SK, _JOIN_ROOM_IF, {":now": now_ms}),
+            self._check(room_id, ROOM_SK, _JOIN_ROOM_IF, {":now": now_ms, ":false": False}, {"#locked": "locked"}),
             self._put(room_id, vip_sk(virtual_ip), vip, _IF_ABSENT),
             self._put(room_id, name_sk(ids.name_key(name)), claim, _IF_ABSENT),
             self._put(room_id, peer_sk(peer_id), peer, _IF_ABSENT),
@@ -524,6 +560,27 @@ class Store:
             layout = (*layout, _OTHER)
         return self._transact("release_peer", sk, items, layout, _DELETE_PRIORITY) is None
 
+    def reject_peer(self, room_id: str, peer_id: int, virtual_ip: str, host_peer_id: int,
+                    client_nonce: str | None = None, name_keys: Sequence[str] = ()) -> bool:
+        """host_report 거절. 그 쌍의 PAIR# 가 없을 때만 PEER#, 그 VIP#, 그 피어의 NAME#, 그 NONCE# 를 지운다.
+
+        PAIR# 가 있거나 PEER# 가 이미 없으면 지우지 않고 False 다. 오류가 아니다 (4.6). name_keys 와
+        client_nonce 가 None 인 경우는 release_peer 와 같다.
+        """
+        sk = peer_sk(peer_id)
+        keys = list(name_keys)
+        items = [
+            self._check(room_id, ops.pair_sk(host_peer_id, peer_id), _IF_ABSENT),
+            self._delete(room_id, sk, _IF_EXISTS),
+            self._delete(room_id, vip_sk(virtual_ip)),
+            *(self._delete(room_id, name_sk(key)) for key in keys),
+        ]
+        layout = (_PAIR, _PEER, _OTHER, *(_OTHER for _ in keys))
+        if client_nonce is not None:
+            items.append(self._delete(nonce_pk(client_nonce), NONCE_SK))
+            layout = (*layout, _OTHER)
+        return self._transact("reject_peer", sk, items, layout, _REJECT_PRIORITY) is None
+
     def reclaim_peer(self, room_id: str, peer_id: int, virtual_ip: str, client_nonce: str, now_ms: int,
                      name_keys: Sequence[str] = ()) -> bool:
         """host_report 서버 회수. PEER#, 그 VIP#, 그 피어의 NAME#, 그 NONCE# 를 지운다. 조건이 실패하면 False
@@ -558,8 +615,10 @@ class Store:
         kind = self._transact("confirm_pair", sk, items, (_PEER_CHECK, _PEER_CHECK, _PAIR), _CONFIRM_PRIORITY)
         return {None: CONFIRMED, _PEER_CHECK: NOT_ELIGIBLE, _PAIR: ALREADY_CONFIRMED}[kind]
 
-    def renew(self, room_id: str, now_ms: int, new_expires_at_ms: int, sks: list[str]) -> bool:
+    def renew(self, room_id: str, now_ms: int, new_expires_at_ms: int, sks: list[str], locked: bool) -> bool:
         """host_report 갱신. ROOM update 를 먼저 쓰고, 성공하면 나머지 항목의 ttl 을 하나씩 민다.
+
+        ROOM update 가 잠금 상태 locked 도 쓴다. 값은 요청의 lock 이다 (4.6 처리 순서 4번).
 
         ROOM 조건이 실패하면 False(room_expired)이고 나머지를 쓰지 않는다. 나머지 항목은 각각
         attribute_exists(pk) 이고 실패하면 그 사이 지워진 항목이므로 무시한다. 없는 항목을 만들지 않는다.
@@ -568,10 +627,12 @@ class Store:
         """
         ttl = ttl_for(new_expires_at_ms)
         names = {"#ttl": "ttl"}
-        room_values = self._values({":new": new_expires_at_ms, ":ttl": ttl, ":now": now_ms})
+        room_values = self._values({":new": new_expires_at_ms, ":ttl": ttl, ":now": now_ms, ":lock": locked})
         renewed = self._write("renew_room", ROOM_SK, lambda: self.client.update_item(
-            TableName=self.table, Key=self._key(room_id, ROOM_SK), UpdateExpression="SET expires_at_ms = :new, #ttl = :ttl",
-            ConditionExpression=_RENEW_ROOM_IF, ExpressionAttributeNames=names, ExpressionAttributeValues=room_values))
+            TableName=self.table, Key=self._key(room_id, ROOM_SK),
+            UpdateExpression="SET expires_at_ms = :new, #ttl = :ttl, #locked = :lock",
+            ConditionExpression=_RENEW_ROOM_IF, ExpressionAttributeNames={**names, "#locked": "locked"},
+            ExpressionAttributeValues=room_values))
         if not renewed:
             return False
         item_values = self._values({":ttl": ttl})

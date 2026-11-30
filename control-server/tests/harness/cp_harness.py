@@ -110,8 +110,8 @@ EXIT_USAGE = 2
 EXIT_NO_DDB = 3
 
 # store.py 의 쓰기 이름(on_write 의 label). 커밋 뒤 실패를 걸 수 있는 자리의 허용 목록이다.
-WRITE_LABELS = ("create_room", "join_room", "register_candidates", "release_peer", "reclaim_peer", "confirm_pair",
-                "renew_room", "renew_item")
+WRITE_LABELS = ("create_room", "join_room", "register_candidates", "release_peer", "reject_peer", "reclaim_peer",
+                "confirm_pair", "renew_room", "renew_item")
 # 오류 주입으로 돌려줄 수 있는 코드. errors.STATUS 의 키 전부다 (too_large 는 status 가 둘이라 뺀다).
 ERROR_CODES = tuple(STATUS)
 KINDS = ("delay", "error", "after_commit", "hold", "drop")

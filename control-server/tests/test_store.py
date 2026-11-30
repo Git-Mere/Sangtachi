@@ -132,6 +132,11 @@ def release(pid=P, vip=VIP_P, names=(KEY_P,)):
     return ("release_peer", dict(room_id=R, peer_id=pid, virtual_ip=vip, host_peer_id=H, name_keys=list(names)))
 
 
+def reject(pid=P, vip=VIP_P, nonce=NON_P, names=(KEY_P,)):
+    return ("reject_peer", dict(room_id=R, peer_id=pid, virtual_ip=vip, host_peer_id=H, client_nonce=nonce,
+                                name_keys=list(names)))
+
+
 def reclaim(pid=P, vip=VIP_P, nonce=NON_P, now=NOW, names=(KEY_P,)):
     return ("reclaim_peer", dict(room_id=R, peer_id=pid, virtual_ip=vip, client_nonce=nonce, now_ms=now,
                                  name_keys=list(names)))
@@ -147,8 +152,8 @@ RENEW_EXP = RENEW_NOW + 120_000         # 4.6 처리 순서 4번의 now + ROOM_L
 RENEW_TTL = EXP_TTL + 60
 
 
-def renew(sks, now=RENEW_NOW, new=RENEW_EXP):
-    return ("renew", dict(room_id=R, now_ms=now, new_expires_at_ms=new, sks=sks))
+def renew(sks, now=RENEW_NOW, new=RENEW_EXP, locked=False):
+    return ("renew", dict(room_id=R, now_ms=now, new_expires_at_ms=new, sks=sks, locked=locked))
 
 
 K_ROOM, K_PEER_H, K_PEER_P, K_VIP_H, K_VIP_P = (R, "ROOM"), (R, f"PEER#{H}"), (R, f"PEER#{P}"), (R, f"VIP#{VIP_H}"), (R, f"VIP#{VIP_P}")
@@ -170,9 +175,9 @@ WRITES = [
     {"id": "join-room", "op": "`join_room` 새 참가",
      "write": "풀의 주소마다 트랜잭션: `ROOM` ConditionCheck, `VIP#<ip>` put, `NAME#<이름 키>` put, "
               "`PEER#<peer_id>` put, `NONCE#` put",
-     "note": "`ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 사전 읽기와 쓰기 사이에 방이 만료되거나 "
-             "삭제되는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. "
-             "실패 처리는 아래 취소 사유 표"},
+     "note": "`ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = "
+             ":false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 "
+             "`PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표"},
     {"id": "register-candidate", "op": "`register_candidate`", "write": "`PEER#` update: `candidates = :list`",
      "note": "`attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 "
              "경우다(4.6 서버 회수)"},
@@ -182,6 +187,12 @@ WRITES = [
      "note": "`PEER#` 에만 `attribute_exists(pk)` 를 건다. 그 조건이 실패하면 이미 없던 대상이고 `released` 에 담지 "
              "않는다(4.6). 나머지는 조건 없는 delete 다. 확인 전에 나간 피어는 `PAIR#` 가 아예 없고, 조건을 걸면 "
              "그 회수가 통째로 취소된다. `client_nonce` 를 읽을 수 없으면 `NONCE#` 만 빼고 지운다"},
+    {"id": "host-report-reject", "op": "`host_report` 거절",
+     "write": "대상마다 트랜잭션: `PAIR#<lo>-<hi>` ConditionCheck, 그리고 위 회수와 같은 delete 넷(`PEER#`, `VIP#`, "
+              "`NAME#`, `NONCE#`)",
+     "note": "ConditionCheck 는 `attribute_not_exists(pk)` 다. `PEER#` 에는 `attribute_exists(pk)` 를 건다. 어느 "
+             "조건이든 실패하면 지우지 않고 `released` 에 담지 않는다. 오류가 아니다(4.6). `PAIR#` 가 없으므로 그것을 "
+             "지우지 않는다. `client_nonce` 를 읽을 수 없으면 위 회수처럼 `NONCE#` 만 뺀다"},
     {"id": "host-report-reclaim", "op": "`host_report` 서버 회수",
      "write": "대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 "
               "피어인 `NAME#` delete, `NONCE#<그 피어의 client_nonce>` delete",
@@ -195,8 +206,8 @@ WRITES = [
              "`attribute_not_exists(pk)`. 양쪽 후보 조건을 저장소 조건으로 건다. 읽고 나서 쓰기 전에 상대가 "
              "회수되거나 후보가 비워지는 경합이 있다. put 조건만 실패하면 이미 확인된 쌍이므로 오류가 아니다(4.6)"},
     {"id": "host-report-renew", "op": "`host_report` 갱신",
-     "write": "`ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`) 하나를 먼저 쓴다. 그것이 성공하면 그 방의 "
-              "나머지 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. 트랜잭션으로 묶지 않는다",
+     "write": "`ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`) 하나를 먼저 쓴다. 그것이 "
+              "성공하면 그 방의 나머지 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. 트랜잭션으로 묶지 않는다",
      "note": "`ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 실패는 `room_expired` 이고 나머지를 쓰지 "
              "않는다. 나머지 항목은 각각 `attribute_exists(pk)` 다. 조건이 실패하면 그 사이 지워진 항목이므로 "
              "무시한다. 항목 목록은 이 요청의 첫 `Query` 결과에서 2번이 지운 항목을 뺀 것이다"},
@@ -246,6 +257,12 @@ WRITE_CASES = [
     {"id": "join-room-absent", "row": "join-room", "side": "fail", "seed": [], "call": join(),
      "expect": S.ROOM_GONE, "present": [], "absent": [K_ROOM, K_VIP_P, K_NAME_P, K_PEER_P, K_NON_P], "attrs": {},
      "note": "방이 없다. 새 항목을 만들지 않는다"},
+    {"id": "join-room-locked", "row": "join-room", "side": "fail", "seed": [room_item(locked=True)],
+     "call": join(), "expect": S.ROOM_GONE, "present": [], "absent": [K_VIP_P, K_NAME_P, K_PEER_P, K_NON_P],
+     "attrs": {}, "note": "잠긴 방. 자리를 선점하지 않는다. 판정은 부르는 쪽이 방을 다시 읽어 한다"},
+    {"id": "join-room-unlocked", "row": "join-room", "side": "pass", "seed": [room_item(locked=False)],
+     "call": join(), "expect": S.JOINED, "present": [K_VIP_P, K_PEER_P], "absent": [], "attrs": {},
+     "note": "locked 가 거짓인 방. 잠금을 푼 방이다"},
     {"id": "join-vip-taken", "row": "join-room", "side": "fail", "seed": [room_item(), vip_item(VIP_P, Q)],
      "call": join(), "expect": S.VIP_TAKEN, "present": [], "absent": [K_NAME_P, K_PEER_P, K_NON_P],
      "attrs": {K_VIP_P: {"peer_id": Q}}, "note": "주소가 선점됐다. 덮어쓰지 않는다"},
@@ -298,6 +315,28 @@ WRITE_CASES = [
      "expect": False, "present": [K_VIP_P, K_NAME_P, K_PAIR], "absent": [],
      "attrs": {K_VIP_P: {"peer_id": Q}, K_NAME_P: {"peer_id": Q}},
      "note": "이미 없던 대상. 그 주소와 이름을 이미 받은 다른 피어의 VIP# 와 NAME# 를 지우지 않는다"},
+    # host_report 거절
+    {"id": "reject-ok", "row": "host-report-reject", "side": "pass",
+     "seed": [room_item(), host_item(candidates=CAND), p_item(candidates=CAND), vip_item(VIP_P, P),
+              name_item(KEY_H, H), name_item(KEY_P, P), nonce_item(NON_P, P)],
+     "call": reject(), "expect": True, "present": [K_PEER_H, K_ROOM, K_NAME_H],
+     "absent": [K_PEER_P, K_VIP_P, K_NAME_P, K_NON_P, K_PAIR], "attrs": {},
+     "note": "PAIR# 가 없다. PEER#, VIP#, NAME#, NONCE# 를 지운다. PAIR# 를 만들지 않는다"},
+    {"id": "reject-ok-no-nonce", "row": "host-report-reject", "side": "pass",
+     "seed": [room_item(), p_item(), vip_item(VIP_P, P), name_item(KEY_P, P), nonce_item(NON_P, P)],
+     "call": reject(nonce=None), "expect": True, "present": [K_NON_P], "absent": [K_PEER_P, K_VIP_P, K_NAME_P],
+     "attrs": {}, "note": "client_nonce 를 읽을 수 없으면 NONCE# 만 빼고 지운다"},
+    {"id": "reject-paired", "row": "host-report-reject", "side": "fail",
+     "seed": [room_item(), host_item(candidates=CAND), p_item(candidates=CAND), vip_item(VIP_P, P),
+              name_item(KEY_P, P), nonce_item(NON_P, P), pair_item(H, P)],
+     "call": reject(), "expect": False, "present": [K_PEER_P, K_VIP_P, K_NAME_P, K_NON_P, K_PAIR], "absent": [],
+     "attrs": {K_PAIR: {"punch_delay_ms": 777}},
+     "note": "PAIR# 가 있다. 터널이 살아 있을 수 있다. 하나도 지우지 않는다"},
+    {"id": "reject-gone", "row": "host-report-reject", "side": "fail",
+     "seed": [room_item(), vip_item(VIP_P, Q), name_item(KEY_P, Q), nonce_item(NON_P, Q)], "call": reject(),
+     "expect": False, "present": [K_VIP_P, K_NAME_P, K_NON_P], "absent": [],
+     "attrs": {K_VIP_P: {"peer_id": Q}, K_NAME_P: {"peer_id": Q}},
+     "note": "이미 없던 대상. 그 주소와 이름을 이미 받은 다른 피어의 항목을 지우지 않는다"},
     # host_report 서버 회수
     {"id": "reclaim-ok-at-cutoff", "row": "host-report-reclaim", "side": "pass",
      "seed": [room_item(), p_item(joined=NOW - G), vip_item(VIP_P, P), name_item(KEY_P, P), nonce_item(NON_P, P)],
@@ -377,14 +416,20 @@ WRITE_CASES = [
      "seed": [room_item(), host_item(), p_item(), vip_item(VIP_P, P), name_item(KEY_P, P)],
      "call": renew(["ROOM", f"PEER#{H}", f"PEER#{P}", f"VIP#{VIP_P}", f"NAME#{KEY_P}"]), "expect": True,
      "present": [K_ROOM, K_PEER_H, K_PEER_P, K_VIP_P, K_NAME_P], "absent": [],
-     "attrs": {K_ROOM: {"expires_at_ms": RENEW_EXP, "ttl": RENEW_TTL},
+     "attrs": {K_ROOM: {"expires_at_ms": RENEW_EXP, "ttl": RENEW_TTL, "locked": False},
                K_PEER_H: {"ttl": RENEW_TTL}, K_PEER_P: {"ttl": RENEW_TTL}, K_VIP_P: {"ttl": RENEW_TTL},
                K_NAME_P: {"ttl": RENEW_TTL}},
      "note": "ROOM 을 밀고 나머지 항목(NAME# 포함)의 ttl 을 같이 민다 (6.5)"},
+    {"id": "renew-lock", "row": "host-report-renew", "side": "pass", "seed": [room_item()],
+     "call": renew(["ROOM"], locked=True), "expect": True, "present": [K_ROOM], "absent": [],
+     "attrs": {K_ROOM: {"expires_at_ms": RENEW_EXP, "locked": True}}, "note": "잠금 상태를 요청의 lock 으로 쓴다"},
+    {"id": "renew-unlock", "row": "host-report-renew", "side": "pass", "seed": [room_item(locked=True)],
+     "call": renew(["ROOM"], locked=False), "expect": True, "present": [K_ROOM], "absent": [],
+     "attrs": {K_ROOM: {"locked": False}}, "note": "잠긴 방도 매 호출의 lock 으로 다시 쓴다. 푸는 것도 같다"},
     {"id": "renew-at-expiry", "row": "host-report-renew", "side": "fail",
-     "seed": [room_item(exp=RENEW_NOW), p_item()], "call": renew(["ROOM", f"PEER#{P}"]), "expect": False,
+     "seed": [room_item(exp=RENEW_NOW), p_item()], "call": renew(["ROOM", f"PEER#{P}"], locked=True), "expect": False,
      "present": [], "absent": [],
-     "attrs": {K_ROOM: {"expires_at_ms": RENEW_NOW, "ttl": EXP_TTL}, K_PEER_P: {"ttl": EXP_TTL}},
+     "attrs": {K_ROOM: {"expires_at_ms": RENEW_NOW, "ttl": EXP_TTL, "locked": None}, K_PEER_P: {"ttl": EXP_TTL}},
      "note": "만료된 방은 되살리지 않는다. 나머지도 쓰지 않는다"},
     {"id": "renew-room-absent", "row": "host-report-renew", "side": "fail", "seed": [p_item()],
      "call": renew(["ROOM", f"PEER#{P}"]), "expect": False, "present": [], "absent": [K_ROOM],
@@ -432,7 +477,9 @@ CANCEL_ORDER = [
              "다(4.2). `room_full` 이나 재추첨으로 가지 않는다. 다시 읽은 `room_id` 가 요청의 방과 다르면 "
              "`bad_request` 다. nonce 를 다른 방에 재사용한 것이고, 사전 읽기 경로가 같은 입력에 내는 답과 같아야 한다"},
     {"id": "order-2-room-check", "order": "2", "failed": "`ROOM` ConditionCheck (`join_room`)",
-     "note": "방을 다시 읽는다. 없으면 `room_not_found`, 있으면 `room_expired`. 다음 주소로 넘어가지 않는다"},
+     "note": "방을 다시 읽는다. 없으면 `room_not_found`, 만료됐으면 `room_expired`, 잠겼으면 `room_locked` 다. 만료되지도 "
+             "잠기지도 않았으면 그 사이 잠금이 풀린 것이고 `internal` 이다. 클라이언트가 같은 `client_nonce` 로 다시 "
+             "시도한다(8.3). 다음 주소로 넘어가지 않는다"},
     {"id": "order-3-name", "order": "3", "failed": "`NAME#` (`join_room`)",
      "note": "`name_taken`. 다음 주소로 넘어가지 않는다(4.3)"},
     {"id": "order-4-vip", "order": "4", "failed": "`VIP#`", "note": "다음 주소. 풀이 끝나면 `room_full`"},
@@ -463,6 +510,9 @@ CANCEL_CASES = [
     {"id": "room-check-with-vip", "row": "order-2-room-check",
      "seed": [room_item(exp=NOW), vip_item(VIP_P, Q)], "call": join(), "expect": S.ROOM_GONE,
      "note": "만료된 방의 선점된 주소. 다음 주소로 넘어가지 않는다"},
+    {"id": "room-check-locked-with-vip", "row": "order-2-room-check",
+     "seed": [room_item(locked=True), vip_item(VIP_P, Q)], "call": join(), "expect": S.ROOM_GONE,
+     "note": "잠긴 방의 선점된 주소. 다음 주소로 넘어가지 않는다"},
     {"id": "room-check-alone", "row": "order-2-room-check", "seed": [], "call": join(), "expect": S.ROOM_GONE,
      "note": "방이 없다"},
     {"id": "room-check-with-name", "row": "order-2-room-check",
@@ -560,7 +610,7 @@ READS = [
      "calls": [("get_nonce", (NON_H,)), ("query_room", (R,))]},
     {"id": "read-join-room", "op": "`join_room` 새 참가",
      "note": "`NONCE#` GetItem → 있으면 저장된 `room_id` 가 요청과 같아야 한다(다르면 `bad_request`. nonce 를 "
-             "다른 방에 재사용한 것이다) → 없으면 `ROOM` GetItem (만료·존재) → 트랜잭션",
+             "다른 방에 재사용한 것이다) → 없으면 `ROOM` GetItem (존재·만료·잠금) → 트랜잭션",
      "calls": [("get_nonce", (NON_P,)), ("get_room", (R,))]},
     {"id": "read-register-candidate", "op": "`register_candidate`",
      "note": "`Query(pk)` 로 `ROOM` 과 `PEER#` 전부 (만료·토큰 검사) → `PEER#` update",
@@ -617,7 +667,7 @@ def test_read_shapes(store):
     seed(store, FULL_ROOM)
     assert store.get_nonce(NON_P) == {"room_id": R, "peer_id": P, "ttl": EXP_TTL}
     assert store.get_room(R) == {"created_at_ms": NOW - 1000, "expires_at_ms": EXP, "host_peer_id": H,
-                                 "ttl": EXP_TTL}
+                                 "ttl": EXP_TTL, "locked": False}
     view = store.query_room(R)
     assert view.room["expires_at_ms"] == EXP
     assert set(view.peers) == {H, P}
@@ -657,6 +707,12 @@ CONVERT_CASES = [
      "note": "형이 다르다"},
     {"id": "bool-for-int", "seed": [room_item(host_peer_id=True)], "read": "room", "expect": INTERNAL,
      "note": "BOOL 은 정수가 아니다"},
+    {"id": "room-locked-true", "seed": [room_item(locked=True)], "read": "room", "expect": "ok", "locked": True,
+     "note": "locked 는 불로 넘어온다"},
+    {"id": "room-locked-number", "seed": [room_item(locked=1)], "read": "room", "expect": INTERNAL,
+     "note": "locked 가 불이 아니다. 1 을 참으로 읽지 않는다"},
+    {"id": "room-locked-string-in-query", "seed": [room_item(locked="false")], "read": "query", "expect": INTERNAL,
+     "note": "Query 에서도 같다. 문자열 'false' 를 거짓으로 읽지 않는다"},
     {"id": "room-attr-missing", "seed": [room_item(ttl=OMIT)], "read": "room", "expect": INTERNAL,
      "note": "항목 표의 속성이 없다"},
     {"id": "room-unreadable-in-query", "seed": [room_item(expires_at_ms=OMIT)], "read": "query",
@@ -740,7 +796,8 @@ def test_convert(store, case):
         return
     got = _read(store, case["read"])
     if case["read"] == "room":
-        assert all(type(v) is int for v in got.values())
+        assert all(type(v) is int for k, v in got.items() if k != "locked")
+        assert got["locked"] is case.get("locked", False)
         return
     assert type(got.room["expires_at_ms"]) is int
     assert type(got.peers[H]["candidates"][0]["port"]) is int
@@ -861,7 +918,7 @@ def test_int_types(store, case):
     seed(store, FULL_ROOM)
     view = store.query_room(R)
     if case["id"] == "room":
-        values = list(view.room.values()) + list(store.get_room(R).values())
+        values = [v for room in (view.room, store.get_room(R)) for k, v in room.items() if k != "locked"]
     elif case["id"] == "peer":
         peer = view.peers[P]
         values = [peer["peer_id"], peer["joined_at_ms"], peer["ttl"]] + [c["port"] for c in peer["candidates"]]
@@ -1229,4 +1286,4 @@ def test_every_doc_row_is_exercised():
         assert sides == {"pass", "fail"}, row["id"]
     cancel_rows = {c["row"] for c in CANCEL_CASES} | {c["row"] for c in CLASSIFY_CASES}
     assert cancel_rows == {r["id"] for r in CANCEL_ORDER}
-    assert len(WRITES) == 7 and len(CANCEL_ORDER) == 7 and len(READS) == 5 and len(TTL) == 6
+    assert len(WRITES) == 8 and len(CANCEL_ORDER) == 7 and len(READS) == 5 and len(TTL) == 6

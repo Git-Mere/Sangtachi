@@ -18,6 +18,10 @@ def reclaim(row):
     return T + f"test_reclaim_store[{row}]"
 
 
+def adm(row):
+    return T + f"test_admission[{row}]"
+
+
 MUTANTS = [
     {"id": "reclaim-boundary-strict", "path": P,
      "old": "JOIN_REGISTER_GRACE_S * 1000 > now_ms", "new": "JOIN_REGISTER_GRACE_S * 1000 >= now_ms",
@@ -151,12 +155,16 @@ MUTANTS = [
      "kills": [race("h-twice-same-p")],
      "why": "3번의 '그 쌍의 PAIR# 가 없으면' 을 보지 않는다. 이미 확인된 쌍에 쓰기를 다시 시도한다"},
     {"id": "confirm-before-departed", "path": P,
-     "old": ("        self._release_departed(room_id, view, host_id, departed, released, removed)\n"
-             "        self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)\n"
-             "        confirmed = self._confirm(room_id, view, host, confirm, skip={*departed, *released})\n"),
+     "old": ("        self._release(room_id, view, host_id, departed, released, removed, by=\"host\")\n"
+             "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다\n"
+             "        self._reclaim(room_id, view, host_id, now, handled, released, removed)\n"
+             "        confirmed = self._confirm(room_id, view, host, confirm, skip={*handled, *released})\n"),
      "new": ("        confirmed = self._confirm(room_id, view, host, confirm, skip=set())\n"
-             "        self._release_departed(room_id, view, host_id, departed, released, removed)\n"
-             "        self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)\n"),
+             "        self._release(room_id, view, host_id, departed, released, removed, by=\"host\")\n"
+             "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다\n"
+             "        self._reclaim(room_id, view, host_id, now, handled, released, removed)\n"),
      "kills": [race("departed-and-confirm-same-p")],
      "why": "2번이 3번보다 먼저다. 끝난 세션을 준비 완료로 기록하고 pair.ready 를 낸다"},
     {"id": "confirmed-includes-already", "path": P,
@@ -194,4 +202,76 @@ MUTANTS = [
      "old": "            if target in skip:\n                continue  # 2번이 이겼다\n", "new": "",
      "kills": [race("departed-and-confirm-same-p")],
      "why": "2번이 처리한 피어를 3번이 1번의 낡은 값으로 다시 판정한다. 쓰기를 시도한다"},
+    # ---------------------------------------------------------------- 방 참가 통제 (ADMISSION 표)
+    {"id": "join-precheck-ignores-lock", "path": P,
+     "old": ("        if room[\"locked\"]:  # 4.3. 만료가 잠금보다 먼저다. 자리를 선점하지 않고 풀을 돌지 않는다\n"
+             "            raise OpError(\"room_locked\")\n"),
+     "new": "",
+     "kills": [adm("locked-join"), "tests/test_ops.py::test_allowed[join-open-locked]"],
+     "why": "사전 읽기의 잠금을 보지 않는다. 잠긴 방에서 트랜잭션을 시도해 쓰기 용량을 쓴다"},
+    {"id": "join-lock-before-expiry", "path": P,
+     "old": ("        _check_room(room, now)\n"
+             "        if room[\"locked\"]:  # 4.3. 만료가 잠금보다 먼저다. 자리를 선점하지 않고 풀을 돌지 않는다\n"
+             "            raise OpError(\"room_locked\")\n"),
+     "new": ("        if room is not None and room.get(\"locked\"):\n"
+             "            raise OpError(\"room_locked\")\n"
+             "        _check_room(room, now)\n"),
+     "kills": [adm("locked-expired")],
+     "why": "만료가 잠금보다 먼저다. 잠긴 채 만료된 방은 room_expired 다"},
+    {"id": "reread-ignores-lock", "path": P,
+     "old": ("                if again[\"locked\"]:\n"
+             "                    raise OpError(\"room_locked\")\n"),
+     "new": "",
+     "kills": [adm("locked-between-read-and-write")],
+     "why": "취소 사유 2번의 다시 읽기가 잠금을 보지 않는다. 그 사이 잠긴 방이 internal 이 된다"},
+    {"id": "reread-unlocked-as-locked", "path": P,
+     "old": "raise OpError(\"internal\", \"그 사이 방의 잠금이 풀렸다\")", "new": "raise OpError(\"room_locked\")",
+     "kills": [adm("unlocked-before-reread")],
+     "why": "만료되지도 잠기지도 않은 방을 room_locked 로 확정한다. 클라이언트가 재시도하지 않고 끝난다"},
+    {"id": "lock-parse-loose", "path": P,
+     "old": "    if type(value) is not bool:\n        raise _bad(\"lock 은 불이다\")",
+     "new": "    if False:\n        raise _bad(\"lock 은 불이다\")",
+     "kills": ["tests/test_ops.py::test_fields[host-report-lock-string]", "tests/test_ops.py::test_fields[host-report-lock-int]",
+               "tests/test_ops.py::test_fields[host-report-lock-null]"],
+     "why": "lock 의 형을 보지 않는다"},
+    {"id": "lock-default-true", "path": P,
+     "old": "    if \"lock\" not in body:\n        return False", "new": "    if \"lock\" not in body:\n        return True",
+     "kills": [adm("unlock-join")],
+     "why": "lock 을 생략하면 거짓이다"},
+    {"id": "lock-not-renewed", "path": P,
+     "old": "self._renew(room_id, view, host_id, removed, now, lock)", "new": "self._renew(room_id, view, host_id, removed, now, False)",
+     "kills": [adm("locked-join"), "tests/test_ops.py::test_field_accept[lock-true]"],
+     "why": "4번이 ROOM.locked 를 lock 으로 쓰지 않는다"},
+    {"id": "reject-not-parsed", "path": P,
+     "old": "reject = _peer_id_list(body, \"reject\")", "new": "reject = []",
+     "kills": [adm("reject-frees-seat"), "tests/test_ops.py::test_fields[host-report-reject-not-list]"],
+     "why": "reject 를 읽지 않는다"},
+    {"id": "reject-as-departed", "path": P,
+     "old": "self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")",
+     "new": "self._release(room_id, view, host_id, reject, released, removed, by=\"host\")",
+     "kills": [adm("reject-paired-kept"), adm("reject-frees-seat")],
+     "why": "거절을 departed 회수로 한다. PAIR# 가 있는 피어를 지우고 by 가 host 다"},
+    {"id": "reject-not-handled", "path": P,
+     "old": "handled = {*departed, *reject, *released}", "new": "handled = {*departed, *released}",
+     "kills": [adm("reject-paired-and-confirm"), adm("reject-race-not-reclaimed")],
+     "why": "reject 에 든 피어를 서버 회수와 3번이 다시 판정한다"},
+    {"id": "reject-after-reclaim", "path": P,
+     "old": ("        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다\n"
+             "        self._reclaim(room_id, view, host_id, now, handled, released, removed)\n"),
+     "new": ("        self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)\n"
+             "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}\n"),
+     "kills": [adm("reject-not-reclaimed")],
+     "why": "2번 안에서 거절이 서버 회수보다 먼저다. 유예가 지난 피어가 by=server 로 지워진다"},
+    {"id": "store-reject-no-pair-check", "path": ST,
+     "old": "            self._check(room_id, ops.pair_sk(host_peer_id, peer_id), _IF_ABSENT),\n",
+     "new": "            self._check(room_id, ops.pair_sk(host_peer_id, peer_id), \"attribute_not_exists(nothing_here)\"),\n",
+     "kills": [adm("reject-paired-race"), adm("reject-paired-kept")],
+     "why": "거절의 PAIR# 조건을 걸지 않는다. 펀치를 시작한 피어의 자리를 지운다"},
+    {"id": "store-join-ignores-lock", "path": ST,
+     "old": "\"(attribute_not_exists(#locked) OR #locked = :false)\")",
+     "new": "\"(attribute_not_exists(#locked) OR #locked = :false OR :false = :false)\")",
+     "kills": [adm("locked-between-read-and-write")],
+     "why": "ROOM ConditionCheck 가 잠금을 보지 않는다. 사전 읽기 뒤 잠긴 방에 들어온다"},
 ]

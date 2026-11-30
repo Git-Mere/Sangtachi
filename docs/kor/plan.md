@@ -7,7 +7,7 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 는 끝났다. 스트레치 1 방 참가 통제를 구현한다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 는 끝났다. 스트레치 1 방 참가 통제의 클라이언트를 구현한다 |
 | 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 없음 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
@@ -16,7 +16,8 @@
 
 | 무엇 | 누가 | 메모 |
 |------|------|------|
-| 스트레치 1 방 참가 통제의 제어 서버. `host_report` 의 `reject`·`lock`, `join_room` 의 `room_locked`, 시험과 변이 케이스 | 에이전트 | 규칙은 `control_plane.md` 4.3·4.6·6.3, 작업과 검증은 `roadmap.md` "스트레치 1" 이다. 배포는 소유자 승인 뒤. 클라이언트 쪽(수락 대기, 승인 창, 명령, GUI, 명부, `CONTROL_PLANE_EXCHANGE_FAILED` 문장)이 그다음이다. 문장은 문서만 바뀌어 코드와 아직 다르다 |
+| 스트레치 1 방 참가 통제의 클라이언트. 자동 `confirm` 을 수락 대기로, 승인 창, 콘솔 명령(`approve`, `reject`, `lock`, `unlock`), GUI 의 참가 요청 줄과 잠금, 명부, `CONTROL_PLANE_EXCHANGE_FAILED` 문장 | 에이전트 | 작업과 검증은 `roadmap.md` "스트레치 1" 이다. 제어 서버 쪽은 로컬에서 끝났고 배포하지 않았다. 문장은 문서만 바뀌어 코드와 아직 다르다. 하네스의 가짜 호스트(`cp_harness.py`)는 아직 자동으로 `confirm` 한다 |
+| 스트레치 1 제어 서버 배포 | 소유자 승인 뒤 에이전트 | `tools/cp-deploy`. 배포 전 서버는 `reject`·`lock` 을 모르는 키로 무시하므로, 클라이언트를 먼저 내면 거절과 잠금이 서버에서 듣지 않는다 |
 | 스트레치 2~4 의 착수 | 에이전트 | 순서와 착수 전에 정할 것은 `roadmap.md` 스트레치 목표가 갖는다. 측정 계획과 암호화 설계안 초안은 git 이 무시하는 `.prime/stretch-plan.md` 2~4절에 있다. 그 항목을 문서에 옮기면 초안을 버린다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.

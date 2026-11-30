@@ -1075,6 +1075,10 @@ implementation that writes step 3 with no condition is caught on the last row
 order table above are checked by `RECLAIM_READ` in the same file. Rows that need the store to run are
 marked `needs="store"`.
 
+**Admission control case table.** It is `ADMISSION` in
+[`test_host_report.py`](../../control-server/tests/test_host_report.py). It has one row per rule for
+locking, rejection, and their races. Every row needs the store to run.
+
 **If a reclaimed peer sends `join_room` again with the same nonce, it is a new join.** `NONCE#` was
 deleted together, so it is not the idempotent response of 4.3 `join_room`. Because of the first term
 of "Why 90 seconds" above, a normal client's retry finishes before the reclaim.

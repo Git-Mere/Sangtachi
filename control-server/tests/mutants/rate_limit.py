@@ -142,4 +142,9 @@ MUTANTS = [
              "        try:\n            req = await asyncio.wait_for(read_request(reader, paths), read_timeout_s)\n",
          kills=[R("parse-error-before-budget")],
          why="예산 검사는 파싱 뒤다 (6.4, 7.2)"),
+    dict(id="rl-count-room-locked", path=P,
+         old='COUNTED_ERRORS = frozenset({"room_not_found", "room_expired", "unauthorized"})',
+         new='COUNTED_ERRORS = frozenset({"room_not_found", "room_expired", "unauthorized", "room_locked"})',
+         kills=[R("counted-errors")],
+         why="room_locked 는 맞는 방 코드에만 나가는 답이라 세지 않는다"),
 ]

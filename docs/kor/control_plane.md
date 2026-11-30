@@ -946,6 +946,9 @@ Connection: close\r\n
 `RECLAIM_CASES` 다. 위 판정 순서 표의 판독 행은 같은 파일의 `RECLAIM_READ` 가 본다. 저장소가 있어야
 도는 행은 `needs="store"` 로 표시되어 있다.
 
+**방 참가 통제 케이스 표.** [`test_host_report.py`](../../control-server/tests/test_host_report.py) 의
+`ADMISSION` 이다. 잠금, 거절, 그 경합을 규칙마다 한 행으로 본다. 전 행이 저장소가 있어야 돈다.
+
 **회수된 피어가 같은 nonce 로 `join_room` 을 다시 보내면 새 참가다.** `NONCE#` 가 함께 지워졌으므로
 4.3 `join_room` 의 멱등 응답이 아니다. 위 "왜 90초인가" 의 첫 항 때문에 정상 클라이언트의
 재시도는 회수보다 먼저 끝난다.

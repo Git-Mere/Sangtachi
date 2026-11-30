@@ -1,4 +1,4 @@
-"""control_plane.md 4.6 host_report. 확인 경합 케이스 표와 서버 회수 케이스 표.
+"""control_plane.md 4.6 host_report. 확인 경합 케이스 표, 서버 회수 케이스 표, 방 참가 통제 표(ADMISSION).
 
 표는 이 파일이 출처다. 행을 고치려면 여기를 고친다. 변이는 tests/mutants/host_report.py.
 
@@ -8,7 +8,7 @@ needs="store" 인 행은 DynamoDB local 에서 ops.Service 로 돈다 (--store).
 
 import pytest
 
-from controlplane.constants import JOIN_REGISTER_GRACE_S, PUNCH_DELAY_MS
+from controlplane.constants import JOIN_REGISTER_GRACE_S, PUNCH_DELAY_MS, ROOM_LEASE_S
 from controlplane.ops import KEEP, RECLAIM, SKIP, confirm_allowed, reclaim_verdict
 from test_ops import CAND, CAND_H, NOW, code_of, logs, env, pair_of  # noqa: F401 - logs, env 는 픽스처다
 
@@ -314,3 +314,208 @@ RECLAIM_READ = [
 @pytest.mark.parametrize("case", params(RECLAIM_READ))
 def test_reclaim_read(case):
     assert reclaim_verdict(case["peer"], HOST_ID, J + G + 1) == (case["expect"], case["reason"])
+
+
+# ---------------------------------------------------------------------------
+# 출처: control_plane.md 4.3 join_room 의 "잠긴 방의 새 참가는 room_locked 다", 4.6 host_report 의 수락과 거절,
+# 처리 순서 2번과 4번, "거절은 PAIR# 가 있는 피어를 지우지 않는다", 6.3 의 거절 행과 취소 사유 2번,
+# ADR 0043 방 참가 통제. 문서에 표는 없다. 규칙마다 한 행이다. 전부 저장소가 있어야 돈다.
+# ---------------------------------------------------------------------------
+ADMISSION = [
+    {"id": "locked-join", "needs": "store",
+     "note": "잠긴 방의 새 참가는 room_locked 다. 자리를 선점하지 않고 풀을 돌지 않는다. 트랜잭션을 시도하지 않는다"},
+    {"id": "unlock-join", "needs": "store",
+     "note": "잠금 해제. lock 을 생략한 다음 host_report 가 잠금을 거짓으로 쓰고, 그 뒤의 참가가 성공한다"},
+    {"id": "locked-same-nonce", "needs": "store",
+     "note": "같은 client_nonce 의 재시도는 잠긴 방에서도 처음 발급한 것을 준다. 잠기기 전에 성립한 참가다"},
+    {"id": "locked-expired", "needs": "store",
+     "note": "만료가 잠금보다 먼저다. 잠긴 채 만료된 방은 room_expired 다"},
+    {"id": "locked-between-read-and-write", "needs": "store",
+     "note": "사전 읽기 뒤 트랜잭션 직전에 호스트가 잠갔다. ROOM ConditionCheck 가 막고 room_locked 다. 다음 주소로 "
+             "넘어가지 않는다"},
+    {"id": "unlocked-before-reread", "needs": "store",
+     "note": "ConditionCheck 가 잠금으로 실패한 뒤 다시 읽기 전에 잠금이 풀렸다. 취소 사유 2번의 internal 이다"},
+    {"id": "reject-frees-seat", "needs": "store",
+     "note": "거절한 참가자의 자리가 바로 빈다. PEER#, VIP#, NAME#, NONCE# 가 지워지고 peer.released 가 by=reject 다. "
+             "그 주소를 다음 참가자가 받는다. 거절된 참가자의 get_peers 는 unauthorized 다"},
+    {"id": "reject-registered", "needs": "store",
+     "note": "후보를 등록했지만 수락하지 않은 참가자도 거절로 지운다. PAIR# 가 없기 때문이다"},
+    {"id": "reject-paired-kept", "needs": "store",
+     "note": "거절은 PAIR# 가 있는 피어를 지우지 않는다. released 에 담지 않고 오류도 아니다. 그 피어의 ttl 은 갱신이 민다"},
+    {"id": "reject-paired-race", "needs": "store",
+     "note": "읽은 뒤 거절을 쓰기 전에 다른 host_report 가 그 쌍을 확인했다. PAIR# ConditionCheck 가 막는다"},
+    {"id": "reject-and-confirm", "needs": "store",
+     "note": "같은 요청의 reject 와 confirm 이 같은 peer_id 를 담으면 회수가 이긴다. 3번이 그 피어를 다시 판정하지 않는다"},
+    {"id": "reject-paired-and-confirm", "needs": "store",
+     "note": "거절이 PAIR# 때문에 지우지 않은 피어도 3번이 다시 판정하지 않는다. 확인 쓰기를 시도하지 않는다"},
+    {"id": "reject-not-reclaimed", "needs": "store",
+     "note": "reject 에 든 피어는 서버 회수가 다시 판정하지 않는다. 유예가 지난 후보 없는 참가자의 회수는 by=reject 다"},
+    {"id": "reject-race-not-reclaimed", "needs": "store",
+     "note": "위 행의 경합 판. 다른 요청이 먼저 지워 이 요청의 released 에 없어도 reject 의 대상은 서버 회수가 다시 "
+             "판정하지 않는다"},
+    {"id": "reject-unknown-and-self", "needs": "store",
+     "note": "없는 peer_id 와 호출자 자신은 건너뛴다. 쓰기를 시도하지 않고 released 가 비고 오류가 아니다"},
+    {"id": "reject-nonce-unreadable", "needs": "store",
+     "note": "대상의 client_nonce 만 읽을 수 없으면 NONCE# 만 빼고 지운다 (6.3 거절 행)"},
+    {"id": "reject-peer-unreadable", "needs": "store",
+     "note": "대상 PEER# 를 읽을 수 없으면 internal 이다. 지우지 않는다"},
+]
+
+
+def _set_attr(env, room_id, sk, name, value):
+    env.store.client.update_item(TableName=env.store.table, Key={"pk": {"S": room_id}, "sk": {"S": sk}},
+                                 UpdateExpression="SET #a = :v", ExpressionAttributeNames={"#a": name},
+                                 ExpressionAttributeValues={":v": value})
+
+
+@pytest.mark.parametrize("case", params(ADMISSION, "store"))
+def test_admission(env, case, monkeypatch):
+    rid = case["id"]
+    host = env.create()
+    room_id = host["room_id"]
+    if rid == "locked-join":
+        env.report(host, lock=True)
+        before = env.sks(room_id)
+        env.writes.clear()
+        assert code_of(lambda: env.join(host)) == "room_locked"
+        assert env.writes == [] and env.sks(room_id) == before
+        assert env.events("vip.claimed") == []
+    elif rid == "unlock-join":
+        env.report(host, lock=True)
+        assert code_of(lambda: env.join(host)) == "room_locked"
+        env.report(host)
+        assert env.raw(room_id, "ROOM")["locked"] is False
+        assert env.join(host)["virtual_ip"] == "10.100.0.2"
+    elif rid == "locked-same-nonce":
+        nonce = env.nonce()
+        first = env.join(host, nonce)
+        env.report(host, lock=True)
+        env.writes.clear()
+        assert env.join(host, nonce) == first
+        assert env.writes == []
+    elif rid == "locked-expired":
+        env.report(host, lock=True)
+        env.clock.now = NOW + ROOM_LEASE_S * 1000
+        assert code_of(lambda: env.join(host)) == "room_expired"
+    elif rid == "locked-between-read-and-write":
+        env.once("join_room", lambda: env.report(host, lock=True))
+        assert code_of(lambda: env.join(host)) == "room_locked"
+        assert len(env.labels("join_room")) == 1
+        assert [sk for sk in env.sks(room_id) if sk.startswith("VIP#")] == ["VIP#10.100.0.1"]
+    elif rid == "unlocked-before-reread":
+        env.once("join_room", lambda: env.report(host, lock=True))
+        real = env.store.get_room
+        calls = []
+
+        def get_room(rid_):
+            calls.append(rid_)
+            if len(calls) == 2:   # 취소 사유 2번의 다시 읽기 직전
+                env.report(host, lock=False)
+            return real(rid_)
+        monkeypatch.setattr(env.store, "get_room", get_room)
+        assert code_of(lambda: env.join(host)) == "internal"
+        assert len(calls) == 2 and len(env.labels("join_room")) == 1
+    elif rid == "reject-frees-seat":
+        nonce = env.nonce()
+        player = env.join(host, nonce, name="Mallory")
+        pid = player["peer_id"]
+        result = env.report(host, reject=[pid])
+        assert result["released"] == [pid] and result["peers"] == []
+        assert env.events("peer.released") == [f"INFO peer.released peer_id={pid} virtual_ip=10.100.0.2 by=reject"]
+        assert sorted(env.sks(room_id)) == sorted(["ROOM", f"PEER#{host['peer_id']}", "VIP#10.100.0.1",
+                                                   f"NAME#{env.names[host['peer_id']].lower()}"])
+        assert env.raw(f"NONCE#{nonce}", "NONCE") is None
+        assert code_of(lambda: env.get_peers(player)) == "unauthorized"
+        assert env.join(host, name="Mallory")["virtual_ip"] == "10.100.0.2"
+    elif rid == "reject-registered":
+        player = env.join(host)
+        env.register(host, cands=CAND_H)
+        env.register(player)
+        result = env.report(host, reject=[player["peer_id"]])
+        assert result["released"] == [player["peer_id"]]
+        assert env.raw(room_id, f"PEER#{player['peer_id']}") is None
+    elif rid in ("reject-paired-kept", "reject-paired-race", "reject-paired-and-confirm"):
+        player = env.join(host)
+        pid = player["peer_id"]
+        env.register(host, cands=CAND_H)
+        env.register(player)
+        if rid == "reject-paired-race":
+            env.once("reject_peer", lambda: env.report(host, confirm=[pid]))
+        else:
+            env.report(host, confirm=[pid])
+        env.writes.clear()
+        env.logs.clear()
+        if rid == "reject-paired-and-confirm":
+            env.store.client.delete_item(TableName=env.store.table, Key={"pk": {"S": room_id},
+                                         "sk": {"S": f"PAIR#{min(host['peer_id'], pid)}-{max(host['peer_id'], pid)}"}})
+            # 1번의 읽기는 PAIR# 없음을 본다. 거절 직전에 다른 요청이 그 쌍을 확인한다.
+            env.once("reject_peer", lambda: env.report(host, confirm=[pid]))
+            result = env.report(host, reject=[pid], confirm=[pid])
+            assert result["confirmed"] == []
+            assert env.labels("confirm_pair") == [pair_sk_of(host, player)]   # 끼어든 요청의 것 하나뿐이다
+        else:
+            result = env.report(host, reject=[pid])
+        assert result["released"] == []
+        assert env.events("peer.released") == []
+        assert env.raw(room_id, f"PEER#{pid}") is not None
+        assert pair_of(env, host, host, player) is not None
+        assert [p["ready"] for p in result["peers"]] == [True]
+        if rid == "reject-paired-kept":
+            assert f"PEER#{pid}" in env.labels("renew_item")
+    elif rid == "reject-and-confirm":
+        player = env.join(host)
+        env.register(host, cands=CAND_H)
+        env.register(player)
+        env.writes.clear()
+        result = env.report(host, reject=[player["peer_id"]], confirm=[player["peer_id"]])
+        assert result["released"] == [player["peer_id"]] and result["confirmed"] == []
+        assert env.labels("confirm_pair") == []
+        assert pair_of(env, host, host, player) is None
+    elif rid == "reject-not-reclaimed":
+        player = env.join(host)
+        env.clock.now = NOW + G + 1
+        env.writes.clear()
+        result = env.report(host, reject=[player["peer_id"]])
+        assert result["released"] == [player["peer_id"]]
+        assert env.labels("reclaim_peer") == []
+        assert [line.rsplit(" ", 1)[1] for line in env.events("peer.released")] == ["by=reject"]
+    elif rid == "reject-race-not-reclaimed":
+        player = env.join(host)
+        env.clock.now = NOW + G + 1
+        env.once("reject_peer", lambda: env.report(host, departed=[player["peer_id"]]))
+        env.writes.clear()
+        result = env.report(host, reject=[player["peer_id"]])
+        assert result["released"] == []
+        assert env.labels("reclaim_peer") == []
+        assert [line.rsplit(" ", 1)[1] for line in env.events("peer.released")] == ["by=host"]
+    elif rid == "reject-unknown-and-self":
+        player = env.join(host)
+        env.writes.clear()
+        unknown = 4_000_000_000 if player["peer_id"] != 4_000_000_000 else 4_000_000_001
+        result = env.report(host, reject=[unknown, host["peer_id"]])
+        assert result["released"] == [] and env.labels("reject_peer") == []
+        assert env.raw(room_id, f"PEER#{host['peer_id']}") is not None
+        assert [p["peer_id"] for p in result["peers"]] == [player["peer_id"]]
+    elif rid == "reject-nonce-unreadable":
+        nonce = env.nonce()
+        player = env.join(host, nonce)
+        _set_attr(env, room_id, f"PEER#{player['peer_id']}", "client_nonce", {"N": "7"})
+        result = env.report(host, reject=[player["peer_id"]])
+        assert result["released"] == [player["peer_id"]]
+        assert env.raw(room_id, f"PEER#{player['peer_id']}") is None
+        assert env.raw(room_id, f"VIP#{player['virtual_ip']}") is None
+        assert env.raw(f"NONCE#{nonce}", "NONCE") is not None
+    elif rid == "reject-peer-unreadable":
+        player = env.join(host)
+        _set_attr(env, room_id, f"PEER#{player['peer_id']}", "virtual_ip", {"N": "7"})
+        env.writes.clear()
+        assert code_of(lambda: env.report(host, reject=[player["peer_id"]])) == "internal"
+        assert env.labels("reject_peer") == []
+        assert env.raw(room_id, f"PEER#{player['peer_id']}") is not None
+    else:
+        pytest.fail(f"모르는 행 {rid}")
+
+
+def pair_sk_of(a, b):
+    lo, hi = sorted((a["peer_id"], b["peer_id"]))
+    return f"PAIR#{lo}-{hi}"

@@ -140,12 +140,11 @@ class Env:
     def get_peers(self, who):
         return self.call("get_peers", room_id=who["room_id"], peer_id=who["peer_id"], peer_token=who["peer_token"])
 
-    def report(self, host, departed=None, confirm=None):
+    def report(self, host, departed=None, confirm=None, reject=None, lock=None):
         body = dict(room_id=host["room_id"], peer_id=host["peer_id"], peer_token=host["peer_token"])
-        if departed is not None:
-            body["departed"] = departed
-        if confirm is not None:
-            body["confirm"] = confirm
+        for name, value in (("departed", departed), ("confirm", confirm), ("reject", reject), ("lock", lock)):
+            if value is not None:
+                body[name] = value
         return self.call("host_report", **body)
 
     # 저장소 직접 읽기
@@ -197,7 +196,7 @@ def pair_of(env, room, a, b):
 # ---------------------------------------------------------------------------
 # 출처: control_plane.md 4.2~4.6 의 요청 표, 3.3 HTTP 부분집합의 인코딩 행(정수는 JSON number 이고 소수점
 # 없음, uint32 는 0 이상 4294967295 이하), 2.1 room_id, 2.3 peer_token, 2.4 client_nonce 의 형식, 4.4 의
-# 거부 정책, 4.6 의 departed·confirm 길이(MAX_PEERS - 1 이하), 7.2 ops.dispatch 의 계약.
+# 거부 정책, 4.6 의 departed·confirm·reject 길이(MAX_PEERS - 1 이하)와 lock 의 형, 7.2 ops.dispatch 의 계약.
 # 전부 7.3 의 1~3번에서 끝난다. 저장소를 부르지 않는다 (7.3 "형식 검사가 저장소 읽기보다 먼저다").
 # set 은 유효한 본문에 덮어쓸 필드, drop 은 지울 필드다.
 # ---------------------------------------------------------------------------
@@ -280,6 +279,18 @@ FIELDS = [
      "note": "정수는 소수점 없음"},
     {"id": "host-report-confirm-not-list", "op": "host_report", "set": {"confirm": {"7": 1}},
      "note": "confirm 은 배열이다"},
+    {"id": "host-report-reject-not-list", "op": "host_report", "set": {"reject": 7},
+     "note": "4.6 요청 표. reject 는 배열이다"},
+    {"id": "host-report-reject-too-long", "op": "host_report", "set": {"reject": TOO_MANY},
+     "note": "4.6 요청 표. reject 도 같은 제약"},
+    {"id": "host-report-reject-elem-bool", "op": "host_report", "set": {"reject": [False]},
+     "note": "원소는 peer_id(uint32) 다"},
+    {"id": "host-report-lock-string", "op": "host_report", "set": {"lock": "true"},
+     "note": "4.6 요청 표. lock 은 불이다. 문자열을 불로 읽지 않는다"},
+    {"id": "host-report-lock-int", "op": "host_report", "set": {"lock": 1},
+     "note": "JSON 1 은 불이 아니다"},
+    {"id": "host-report-lock-null", "op": "host_report", "set": {"lock": None},
+     "note": "생략하면 거짓이다. null 은 생략이 아니다"},
     {"id": "dispatch-body-not-object", "op": "create_room", "body": ["a" * 32],
      "note": "3.3 본문은 JSON 객체 하나다. 7.2 ops.dispatch 가 받는 req.body"},
     {"id": "dispatch-unknown-op", "op": "leave_room", "expect": "unknown_op",
@@ -335,6 +346,9 @@ FIELD_ACCEPT = [
      "note": "길이 MAX_PEERS - 1 은 받는다"},
     {"id": "departed-confirm-omitted", "op": "host_report", "drop": ("departed", "confirm"), "expect": "ok",
      "note": "4.6. 없으면 빈 배열이거나 생략"},
+    {"id": "reject-max-length", "op": "host_report", "set": {"reject": TOO_MANY[:-1]}, "expect": "ok",
+     "note": "길이 MAX_PEERS - 1 은 받는다. 없는 peer_id 는 released 에 담지 않는다"},
+    {"id": "lock-true", "op": "host_report", "set": {"lock": True}, "expect": "ok", "note": "lock 은 JSON 불이다"},
     {"id": "unknown-keys-ignored", "op": "create_room", "set": {"x_future": {"a": 1}}, "expect": "ok",
      "note": "3.3 본문. 알 수 없는 키는 무시한다 (전방 호환)"},
     {"id": "room-id-lowercase", "op": "join_room", "lower": True, "expect": "ok",
@@ -373,6 +387,10 @@ def test_field_accept(env, case):
     if case["id"] == "departed-max-length":
         assert result["released"] == []
         assert env.labels("release_peer") == []   # 읽은 방에 없는 대상은 쓰지 않는다
+    if case["id"] == "reject-max-length":
+        assert result["released"] == [] and env.labels("reject_peer") == []
+    if case["id"] == "lock-true":
+        assert env.raw(host["room_id"], "ROOM")["locked"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +408,8 @@ ALLOWED = [
      "note": "방을 만들고 호스트를 첫 피어로 등록하고 10.100.0.1 을 준다"},
     {"id": "join-open-claim", "op": "join_room", "state": "open", "cell": "선점 시도", "expect": "ok",
      "note": "풀의 낮은 주소부터 VIP# 를 선점한다"},
+    {"id": "join-open-locked", "op": "join_room", "state": "open", "cell": "잠겼으면 `room_locked`",
+     "expect": "room_locked", "note": "자리를 선점하지 않고 풀을 돌지 않는다 (4.3)"},
     {"id": "join-open-full", "op": "join_room", "state": "open", "cell": "빈 주소가 없으면 `room_full`",
      "expect": "room_full", "note": "풀을 한 바퀴 돌아 빈 주소가 하나도 없을 때만"},
     {"id": "join-expired", "op": "join_room", "state": "expired", "cell": "`room_expired`", "expect": "room_expired",
@@ -427,6 +447,8 @@ def test_allowed(env, case):
     if case["id"] == "join-open-full":
         for _ in POOL[1:]:
             env.join(host)
+    if case["id"] == "join-open-locked":
+        env.report(host, lock=True)
     if case["state"] == "expired":
         env.clock.now = NOW + LEASE   # now == expires_at_ms
     room_id = host["room_id"] if case["state"] != "absent" else absent_room_id(env, host)
@@ -1315,6 +1337,9 @@ UNREADABLE = [
      "expect": "ok",
      "note": "위 행에 confirm 을 더했다. 2번이 지운 피어를 3번이 1번의 낡은 값으로 다시 읽으면 읽을 수 없는 PEER# "
              "라 internal 로 끝나고 4번 갱신까지 못 간다. 회수가 이긴다(4.6). 3번은 그 피어를 건너뛴다 (리뷰 b1)"},
+    {"id": "departed-nonce-and-token-unreadable", "op": "host_report", "corrupt": ("player", "client_nonce"),
+     "set": ("player", "peer_token", {"N": "7"}), "expect": "internal",
+     "note": "client_nonce 와 함께 다른 속성도 읽지 못했다. 예외는 client_nonce 하나뿐이다(4.6). 판정 불가이고 지우지 않는다"},
     {"id": "departed-nonce-unreadable", "op": "host_report", "corrupt": ("player", "client_nonce"), "expect": "ok",
      "note": "departed 회수에서 PEER# 의 client_nonce 만 읽지 못했다. PEER#·VIP#·PAIR# 는 지우고 NONCE# 는 "
              "건너뛴다. 피어를 남기는 것보다 낫다 (디렉터 결정)"},
@@ -1362,8 +1387,8 @@ def test_unreadable(env, case):
     if case["op"] == "get_peers":
         result = code_of(lambda: env.get_peers(player))
     else:
-        result = code_of(lambda: env.report(host, departed=[player["peer_id"]]
-                                            if case["id"] == "departed-target-unreadable" else []))
+        result = code_of(lambda: env.report(host, departed=[player["peer_id"]] if case["id"] in (
+            "departed-target-unreadable", "departed-nonce-and-token-unreadable") else []))
     assert result == case["expect"]
     if case["id"] in ("reclaim-peer-id-unreadable", "reclaim-peer-id-list", "reclaim-peer-id-map"):
         assert env.events("peer.reclaim_skipped") == ["WARN peer.reclaim_skipped peer_id=- reason=peer_id_unreadable"]
@@ -1629,4 +1654,4 @@ def test_every_table_has_ids():
         seen = [c["id"] for c in table]
         assert len(seen) == len(set(seen))
         assert all(c.get("note") is not None for c in table)
-    assert len(ALLOWED) == 16 and len(CANCEL_ACTIONS) == 15
+    assert len(ALLOWED) == 17 and len(CANCEL_ACTIONS) == 15

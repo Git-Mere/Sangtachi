@@ -159,7 +159,7 @@ def _uint32(body: dict, name: str) -> int:
 
 
 def _peer_id_list(body: dict, name: str) -> list[int]:
-    """4.6 의 departed, confirm. 생략이면 빈 배열이다. 배열이고 길이 MAX_PEERS - 1 이하, 원소는 uint32."""
+    """4.6 의 departed, confirm, reject. 생략이면 빈 배열이다. 배열이고 길이 MAX_PEERS - 1 이하, 원소는 uint32."""
     if name not in body:
         return []
     value = body[name]
@@ -171,6 +171,16 @@ def _peer_id_list(body: dict, name: str) -> list[int]:
         if type(item) is not int or item < 0 or item > _UINT32_MAX:
             raise _bad(f"{name} 의 원소는 uint32 정수다")
     return list(value)
+
+
+def _lock(body: dict) -> bool:
+    """4.6 의 lock. 생략하면 거짓이다. 있으면 JSON 불이어야 한다."""
+    if "lock" not in body:
+        return False
+    value = body["lock"]
+    if type(value) is not bool:
+        raise _bad("lock 은 불이다")
+    return value
 
 
 def _name_keys(view, target: int) -> list[str]:
@@ -271,6 +281,8 @@ class Service:
             return self._replay_join(found, room_id, now)
         room = self.store.get_room(room_id)
         _check_room(room, now)
+        if room["locked"]:  # 4.3. 만료가 잠금보다 먼저다. 자리를 선점하지 않고 풀을 돌지 않는다
+            raise OpError("room_locked")
         peer_id = ids.new_peer_id()
         token = ids.new_peer_token()
         drawn = 1
@@ -284,10 +296,12 @@ class Service:
                         "expires_in_s": expires_in_s(room["expires_at_ms"], now)}
             if result == storage.NONCE_EXISTS:  # 1번. 같은 nonce 가 먼저 성립했다
                 return self._replay_join(self._reread_nonce(nonce), room_id, now)
-            if result == storage.ROOM_GONE:  # 2번. 다음 주소로 넘어가지 않는다
-                if self.store.get_room(room_id) is None:
-                    raise OpError("room_not_found")
-                raise OpError("room_expired")
+            if result == storage.ROOM_GONE:  # 2번. 방을 다시 읽는다. 다음 주소로 넘어가지 않는다
+                again = self.store.get_room(room_id)
+                _check_room(again, now)
+                if again["locked"]:
+                    raise OpError("room_locked")
+                raise OpError("internal", "그 사이 방의 잠금이 풀렸다")
             if result == storage.NAME_TAKEN:  # 3번. 다음 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)
                 raise OpError("name_taken")
             if result == storage.VIP_TAKEN:  # 4번. 다음 주소
@@ -365,6 +379,8 @@ class Service:
         token = ids.check_peer_token(body.get("peer_token"))
         departed = _peer_id_list(body, "departed")
         confirm = _peer_id_list(body, "confirm")
+        reject = _peer_id_list(body, "reject")
+        lock = _lock(body)
         room_id = ids.normalize_room_id(body.get("room_id"))
         now = self._now_ms()
         view = self.store.query_room(room_id, lenient=True)  # 서버 회수가 읽지 못한 PEER# 도 본다
@@ -377,10 +393,12 @@ class Service:
         # 2 -> 3 -> 4 -> 5. 순서가 규칙이다 (4.6 처리 순서).
         released: list[int] = []
         removed: set[str] = set()   # 2번이 지운 sk. 4번 갱신의 목록에서 뺀다
-        self._release_departed(room_id, view, host_id, departed, released, removed)
-        self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)
-        confirmed = self._confirm(room_id, view, host, confirm, skip={*departed, *released})
-        self._renew(room_id, view, host_id, removed, now)
+        self._release(room_id, view, host_id, departed, released, removed, by="host")
+        self._release(room_id, view, host_id, reject, released, removed, by="reject")
+        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다
+        self._reclaim(room_id, view, host_id, now, handled, released, removed)
+        confirmed = self._confirm(room_id, view, host, confirm, skip={*handled, *released})
+        self._renew(room_id, view, host_id, removed, now, lock)
         after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다
         if after.room is None:
             raise OpError("internal", "갱신한 방을 다시 읽지 못했다")
@@ -388,22 +406,26 @@ class Service:
         return {"expires_in_s": expires_in_s(after.room["expires_at_ms"], now), "released": released,
                 "confirmed": confirmed, "peers": self._elements(after, host_id, others)}
 
-    def _release_departed(self, room_id: str, view, host_id: int, departed: list[int], released: list[int],
-                          removed: set[str]) -> None:
-        """4.6 처리 순서 2번의 앞쪽. departed 회수. 지운 피어를 released 와 removed 에 더한다."""
-        for target in departed:
+    def _release(self, room_id: str, view, host_id: int, targets: list[int], released: list[int],
+                 removed: set[str], by: str) -> None:
+        """4.6 처리 순서 2번의 앞쪽. by="host" 면 departed 회수, by="reject" 면 거절이다. 지운 피어를 released
+        와 removed 에 더한다. 거절은 그 쌍의 PAIR# 가 있으면 지우지 않는다. 그 판정은 저장소 조건이 한다 (6.3).
+        """
+        for target in targets:
             if target == host_id:
-                continue  # 문서가 정하지 않았다 (보고서의 DOC GAP). 호출자 자신은 지우지 않는다
-            found = self._departed_target(view, target)
+                continue  # 호출자 자신은 지우지 않는다 (4.6)
+            found = self._release_target(view, target)
             if found is None:
                 continue  # 이미 없던 대상. released 에 담지 않는다
             vip, nonce = found
             keys = _name_keys(view, target)
-            if self.store.release_peer(room_id, target, vip, host_id, nonce, keys):
-                released.append(target)
-                removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target),
-                                *(storage.name_sk(key) for key in keys)})
-                log.emit("INFO", "peer.released", peer_id=target, virtual_ip=vip, by="host")
+            write = self.store.reject_peer if by == "reject" else self.store.release_peer
+            if not write(room_id, target, vip, host_id, nonce, keys):
+                continue
+            released.append(target)
+            removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target),
+                            *(storage.name_sk(key) for key in keys)})
+            log.emit("INFO", "peer.released", peer_id=target, virtual_ip=vip, by=by)
 
     def _reclaim(self, room_id: str, view, host_id: int, now: int, skip: set, released: list[int],
                  removed: set[str]) -> None:
@@ -424,21 +446,19 @@ class Service:
                                     *(storage.name_sk(key) for key in keys)})
                     log.emit("INFO", "peer.released", peer_id=target, virtual_ip=vip, by="server")
 
-    def _departed_target(self, view, target: int) -> tuple[str, str | None] | None:
-        """departed 회수의 (virtual_ip, client_nonce). 읽은 방에 없으면 None.
+    def _release_target(self, view, target: int) -> tuple[str, str | None] | None:
+        """departed 회수와 거절의 (virtual_ip, client_nonce). 읽은 방에 없으면 None.
 
         PEER# 를 읽지 못했으면 판정 불가이고 internal 이다 (6.3). 예외는 하나다. 읽지 못한 것이
-        client_nonce 이고 virtual_ip 는 문자열이면 NONCE# 만 건너뛰고 지운다 (디렉터 결정).
+        client_nonce 하나뿐이면 NONCE# 만 건너뛰고 지운다 (4.6). 그 판정은 store 가 한다(view.nonce_unreadable).
         """
         peer = view.peers.get(target)
         if peer is not None:
             return peer["virtual_ip"], peer["client_nonce"]
         if storage.peer_sk(target) not in view.sks:
             return None
-        for loose in view.unreadable_peers:
-            if _is_int(loose.get("peer_id")) and loose["peer_id"] == target \
-                    and not isinstance(loose.get("client_nonce"), str) and isinstance(loose.get("virtual_ip"), str):
-                return loose["virtual_ip"], None
+        if target in view.nonce_unreadable:
+            return view.nonce_unreadable[target], None
         raise OpError("internal", "PEER# 항목을 읽을 수 없다")
 
     def _confirm(self, room_id: str, view, host: dict, confirm: list[int], skip: set[int]) -> list[int]:
@@ -466,11 +486,11 @@ class Service:
                 raise OpError("internal", "확인의 결과를 판정할 수 없다")
         return confirmed
 
-    def _renew(self, room_id: str, view, host_id: int, removed: set[str], now: int) -> None:
-        """4.6 처리 순서 4번. 항목 목록은 첫 Query 결과에서 2번이 지운 항목을 뺀 것이다 (6.3)."""
+    def _renew(self, room_id: str, view, host_id: int, removed: set[str], now: int, lock: bool) -> None:
+        """4.6 처리 순서 4번. 임대와 잠금을 쓴다. 항목 목록은 첫 Query 결과에서 2번이 지운 항목을 뺀 것이다 (6.3)."""
         new_expires = now + ROOM_LEASE_S * 1000
         sks = [sk for sk in view.sks if sk not in removed]
-        if not self.store.renew(room_id, now, new_expires, sks):
+        if not self.store.renew(room_id, now, new_expires, sks, lock):
             raise OpError("room_expired")
         log.emit("INFO", "room.renewed", host_peer_id=host_id, expires_in_s=expires_in_s(new_expires, now))
 

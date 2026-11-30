@@ -225,14 +225,20 @@ MUTANTS = [
      "kills": [c("vip-next"), al("join-open-claim"), c("vip-race")],
      "why": "첫 주소가 선점됐으면 room_full 이다. room_full 은 풀을 한 바퀴 돈 뒤에만이다"},
     {"id": "room-gone-next-address", "path": P,
-     "old": ("                if self.store.get_room(room_id) is None:\n                    raise OpError(\"room_not_found\")\n"
-             "                raise OpError(\"room_expired\")"),
-     "new": "                index += 1\n                continue",
-     "kills": [c("room-check-absent"), c("room-check-expired")],
+     "old": ("                again = self.store.get_room(room_id)\n"
+             "                _check_room(again, now)\n"
+             "                if again[\"locked\"]:\n"
+             "                    raise OpError(\"room_locked\")\n"
+             "                raise OpError(\"internal\", \"그 사이 방의 잠금이 풀렸다\")"),
+     "new": ("                index += 1\n"
+             "                continue"),
+     "kills": [c("room-check-absent"), c("room-check-expired"), "tests/test_host_report.py::test_admission[locked-between-read-and-write]"],
      "why": "ROOM ConditionCheck 실패에서 다음 주소로 넘어간다. 방을 다시 읽어 답해야 한다"},
     {"id": "room-gone-always-expired", "path": P,
-     "old": "if self.store.get_room(room_id) is None:\n                    raise OpError(\"room_not_found\")",
-     "new": "if False:\n                    raise OpError(\"room_not_found\")",
+     "old": ("                _check_room(again, now)\n"),
+     "new": ("                if again is None:\n"
+             "                    raise OpError(\"room_expired\")\n"
+             "                _check_room(again, now)\n"),
      "kills": [c("room-check-absent")], "why": "다시 읽은 방이 없으면 room_not_found 다"},
     {"id": "join-nonce-exists-unhandled", "path": P,
      "old": "if result == storage.NONCE_EXISTS:  # 1번. 같은 nonce 가 먼저 성립했다",
@@ -290,17 +296,19 @@ MUTANTS = [
 
     # ---------------------------------------------------------------- host_report (4.6, 6.3)
     {"id": "departed-host-not-skipped", "path": P,
-     "old": "                continue  # 문서가 정하지 않았다 (보고서의 DOC GAP). 호출자 자신은 지우지 않는다",
+     "old": "                continue  # 호출자 자신은 지우지 않는다 (4.6)",
      "new": "                pass",
-     "kills": [s("host-in-own-departed-confirm")], "why": "DOC GAP 의 현재 구현. 호출자 자신을 departed 로 지운다"},
+     "kills": [s("host-in-own-departed-confirm"), "tests/test_host_report.py::test_admission[reject-unknown-and-self]"], "why": "호출자 자신을 departed 나 reject 로 지운다 (4.6)"},
     {"id": "confirm-host-not-skipped", "path": P,
      "old": "            if target == host_id:\n                continue  # 문서가 정하지 않았다 (보고서의 DOC GAP)\n            other",
      "new": "            if target == host_id:\n                pass\n            other",
      "kills": [s("host-in-own-departed-confirm")], "why": "DOC GAP 의 현재 구현. 호출자 자신과의 쌍을 쓰려 한다"},
     {"id": "released-even-if-not-deleted", "path": P,
-     "old": "if self.store.release_peer(room_id, target, vip, host_id, nonce, keys):",
-     "new": "if self.store.release_peer(room_id, target, vip, host_id, nonce, keys) or True:",
-     "kills": [s("departed-race-released-once")],
+     "old": ("            if not write(room_id, target, vip, host_id, nonce, keys):\n"
+             "                continue"),
+     "new": ("            if False:\n"
+             "                continue"),
+     "kills": [s("departed-race-released-once"), "tests/test_host_report.py::test_admission[reject-paired-kept]"],
      "why": "released 에 실제로 지우지 않은 것을 담는다. 이미 없던 것은 담지 않는다"},
     {"id": "departed-absent-written", "path": P,
      "old": "            if found is None:\n                continue  # 이미 없던 대상. released 에 담지 않는다",
@@ -308,8 +316,8 @@ MUTANTS = [
      "kills": [s("departed-unknown"), a("departed-max-length")],
      "why": "읽은 방에 없는 피어를 released 에 담는다"},
     {"id": "released-by-wrong", "path": P,
-     "old": "virtual_ip=vip, by=\"host\")", "new": "virtual_ip=vip, by=\"server\")",
-     "kills": [s("departed-reassign")], "why": "호스트 통지의 by 는 host 다"},
+     "old": "virtual_ip=vip, by=by)", "new": "virtual_ip=vip, by=\"server\")",
+     "kills": [s("departed-reassign"), "tests/test_host_report.py::test_admission[reject-frees-seat]"], "why": "호스트 통지의 by 는 host 다"},
     {"id": "reclaimed-by-wrong", "path": P,
      "old": "virtual_ip=vip, by=\"server\")", "new": "virtual_ip=vip, by=\"host\")",
      "kills": [s("server-reclaim-pool-refill"), s("register-after-reclaim")], "why": "서버 회수의 by 는 server 다"},
@@ -339,18 +347,19 @@ MUTANTS = [
      "old": "sks = [sk for sk in view.sks if sk not in removed]", "new": "sks = list(view.sks)",
      "kills": [s("renew-skips-removed")], "why": "2번이 지운 항목까지 갱신하려 한다 (6.3 갱신 행의 항목 목록)"},
     {"id": "renew-failure-ignored", "path": P,
-     "old": "        if not self.store.renew(room_id, now, new_expires, sks):\n            raise OpError(\"room_expired\")\n",
-     "new": "        self.store.renew(room_id, now, new_expires, sks)\n",
+     "old": ("        if not self.store.renew(room_id, now, new_expires, sks, lock):\n"
+             "            raise OpError(\"room_expired\")\n"),
+     "new": ("        self.store.renew(room_id, now, new_expires, sks, lock)\n"),
      "kills": [T + "test_renew[room-condition-fails]"],
      "why": "ROOM 조건 실패를 성공으로 돌려준다. 만료된 방은 room_expired 다"},
     {"id": "renew-not-logged", "path": P,
      "old": "log.emit(\"INFO\", \"room.renewed\",", "new": "(lambda *x, **y: None)(\"INFO\", \"room.renewed\",",
      "kills": [s("lease-renew")], "why": "7.5 room.renewed 를 내지 않는다"},
     {"id": "renew-after-response-read", "path": P,
-     "old": ("        self._renew(room_id, view, host_id, removed, now)\n"
+     "old": ("        self._renew(room_id, view, host_id, removed, now, lock)\n"
              "        after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다\n"),
      "new": ("        after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다\n"
-             "        self._renew(room_id, view, host_id, removed, now)\n"),
+             "        self._renew(room_id, view, host_id, removed, now, lock)\n"),
      "kills": [s("lease-renew")], "why": "4번이 5번보다 먼저다. 응답의 expires_in_s 가 갱신 전의 값이 된다"},
     {"id": "response-from-first-read", "path": P,
      "old": "after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다",
@@ -363,27 +372,31 @@ MUTANTS = [
      "kills": [s("response-after-writes")], "why": "4.6 peers 는 자신을 제외한 현재 피어 전부다"},
     # ---------------------------------------------------------------- departed 회수의 NONCE# (디렉터 결정)
     {"id": "store-release-keeps-nonce", "path": "controlplane/store.py",
-     "old": "            items.append(self._delete(nonce_pk(client_nonce), NONCE_SK))\n            layout = (*layout, _OTHER)\n",
-     "new": "            pass\n",
+     "old": ("        layout = (_PEER, _OTHER, *(_OTHER for _ in keys), _OTHER)\n"
+             "        if client_nonce is not None:\n"
+             "            items.append(self._delete(nonce_pk(client_nonce), NONCE_SK))\n"
+             "            layout = (*layout, _OTHER)\n"),
+     "new": ("        layout = (_PEER, _OTHER, *(_OTHER for _ in keys), _OTHER)\n"),
      "kills": [s("replay-peer-gone")],
      "why": "departed 회수가 NONCE# 를 지우지 않는다. 회수된 피어의 같은 nonce 가 새 참가가 되지 않는다"},
     {"id": "release-nonce-not-passed", "path": P,
-     "old": "if self.store.release_peer(room_id, target, vip, host_id, nonce, keys):",
-     "new": "if self.store.release_peer(room_id, target, vip, host_id, None, keys):",
-     "kills": [s("replay-peer-gone")],
+     "old": "if not write(room_id, target, vip, host_id, nonce, keys):",
+     "new": "if not write(room_id, target, vip, host_id, None, keys):",
+     "kills": [s("replay-peer-gone"), "tests/test_host_report.py::test_admission[reject-frees-seat]"],
      "why": "ops 가 PEER# 의 client_nonce 를 넘기지 않는다. NONCE# 가 남는다"},
     {"id": "release-unreadable-nonce-internal", "path": P,
-     "old": "                return loose[\"virtual_ip\"], None\n",
-     "new": "                pass\n",
+     "old": ("            return view.nonce_unreadable[target], None\n"),
+     "new": ("            pass\n"),
      "kills": [u("departed-nonce-unreadable")],
      "why": "client_nonce 만 읽지 못한 피어를 departed 로 지우지 않고 internal 로 끝낸다. 피어가 남는다"},
-    {"id": "release-any-unreadable", "path": P,
-     "old": "and not isinstance(loose.get(\"client_nonce\"), str) and isinstance(",
-     "new": "and isinstance(",
-     "kills": [u("departed-target-unreadable")],
-     "why": "client_nonce 가 아닌 다른 속성을 읽지 못한 피어까지 지운다. 그 경우는 판정 불가이고 internal 이다"},
+    {"id": "release-any-unreadable", "path": "controlplane/store.py",
+     "old": ("        try:\n            rest = _convert_peer({**item, \"client_nonce\": \"\"})\n        except _Unreadable:\n"
+             "            return\n        view.nonce_unreadable[rest[\"peer_id\"]] = rest[\"virtual_ip\"]"),
+     "new": "        view.nonce_unreadable[int(item[\"peer_id\"])] = item.get(\"virtual_ip\")",
+     "kills": [u("departed-nonce-and-token-unreadable")],
+     "why": "client_nonce 와 함께 다른 속성도 읽지 못한 피어까지 지운다. 예외는 client_nonce 하나뿐이고 나머지는 internal 이다"},
     {"id": "confirm-skip-departed-only-released", "path": P,
-     "old": "skip={*departed, *released}", "new": "skip=set(released)",
+     "old": "skip={*handled, *released}", "new": "skip=set(released)",
      "kills": [s("departed-confirm-race")],
      "why": "departed 의 대상이었지만 그 사이 다른 요청이 먼저 지워 이 요청이 지우지 못한 피어를 3번이 낡은 view 로 다시 판정한다. "
             "회수가 이긴다(4.6)"},
@@ -402,8 +415,8 @@ MUTANTS = [
      "old": "new_expires = now + ROOM_LEASE_S * 1000", "new": "new_expires = self._now_ms() + ROOM_LEASE_S * 1000",
      "kills": [T + "test_request_now[renew]"], "why": "갱신의 새 만료 시각에 요청 안에서 시계를 다시 읽는다 (7.3 시각)"},
     {"id": "now-renew-cond-reread", "path": P,
-     "old": "if not self.store.renew(room_id, now, new_expires, sks):",
-     "new": "if not self.store.renew(room_id, self._now_ms(), new_expires, sks):",
+     "old": "if not self.store.renew(room_id, now, new_expires, sks, lock):",
+     "new": "if not self.store.renew(room_id, self._now_ms(), new_expires, sks, lock):",
      "kills": [T + "test_request_now[renew]"], "why": "갱신 조건의 :now 에 시계를 다시 읽는다"},
     {"id": "now-response-reread", "path": P,
      "old": "expires_in_s(after.room[\"expires_at_ms\"], now)",
@@ -448,14 +461,20 @@ MUTANTS = [
      "kills": [c("peer-budget-per-request")],
      "why": "다음 주소로 넘어갈 때 peer_id 재추첨 예산을 새로 준다. 예산은 요청 하나에 MAX_PEER_ID_ATTEMPTS 다"},
     {"id": "reclaim-before-departed", "path": P,
-     "old": "        self._release_departed(room_id, view, host_id, departed, released, removed)\n        self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)\n",
-     "new": "        self._reclaim(room_id, view, host_id, now, set(), released, removed)\n        self._release_departed(room_id, view, host_id, departed, released, removed)\n",
+     "old": ("        self._release(room_id, view, host_id, departed, released, removed, by=\"host\")\n"
+             "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다\n"
+             "        self._reclaim(room_id, view, host_id, now, handled, released, removed)\n"),
+     "new": ("        self._reclaim(room_id, view, host_id, now, set(), released, removed)\n"
+             "        self._release(room_id, view, host_id, departed, released, removed, by=\"host\")\n"
+             "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
+             "        handled = {*departed, *reject, *released}   # 2번이 다룬 피어. 서버 회수와 3번이 다시 판정하지 않는다\n"),
      "kills": [s("departed-before-reclaim")],
      "why": "서버 회수를 departed 보다 먼저 한다. 호스트가 알린 피어가 by=server 로 지워진다"},
     {"id": "reclaim-skips-released-only", "path": P,
-     "old": "self._reclaim(room_id, view, host_id, now, {*departed, *released}, released, removed)",
-     "new": "self._reclaim(room_id, view, host_id, now, set(released), released, removed)",
-     "kills": [s("departed-race-no-reclaim")],
+     "old": ("        self._reclaim(room_id, view, host_id, now, handled, released, removed)\n"),
+     "new": ("        self._reclaim(room_id, view, host_id, now, set(released), released, removed)\n"),
+     "kills": [s("departed-race-no-reclaim"), "tests/test_host_report.py::test_admission[reject-race-not-reclaimed]"],
      "why": "departed 의 대상을 서버 회수가 다시 판정한다. 다른 요청이 먼저 지운 피어에 회수를 시도한다"},
     {"id": "reclaim-skip-guard-removed", "path": P,
      "old": "if _is_int(target) and target in skip:", "new": "if target in skip:",
@@ -495,8 +514,9 @@ MUTANTS = [
      "kills": [n("name-release-by-peer-id")],
      "why": "4.6 회수가 지우는 NAME# 는 peer_id 로 찾는다. PEER# 의 name 으로 키를 만들면 남의 NAME# 를 지운다"},
     {"id": "removed-without-names", "path": P,
-     "old": "                removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target),\n                                *(storage.name_sk(key) for key in keys)})",
-     "new": "                removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target)})",
+     "old": ("            removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target),\n"
+             "                            *(storage.name_sk(key) for key in keys)})"),
+     "new": "            removed.update({storage.peer_sk(target), storage.vip_sk(vip), pair_sk(host_id, target)})",
      "kills": [s("renew-skips-removed"), n("name-release-by-peer-id")],
      "why": "4.6 갱신의 항목 목록은 2번이 지운 NAME# 도 뺀다"},
     {"id": "reclaim-removed-without-names", "path": P,

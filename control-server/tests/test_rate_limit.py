@@ -206,8 +206,9 @@ def rule_table_full_drops_refilled_entries():
 
 def rule_counted_errors():
     # 6.4: 세는 것은 room_not_found, room_expired, unauthorized 셋이다. 다른 오류는 세지 않는다.
+    # room_full, name_taken, room_locked 는 맞는 방 코드에만 나가는 답이라 세지 않는다.
     for code, counted in [("room_not_found", True), ("room_expired", True), ("unauthorized", True),
-                          ("room_full", False), ("unknown_op", False)]:
+                          ("room_full", False), ("name_taken", False), ("room_locked", False), ("unknown_op", False)]:
         w = World()
 
         def ops(req, code=code):

@@ -145,7 +145,7 @@ struct Candidate {
 // - room_id 는 2.1 의 형식이어야 한다. 대소문자는 가리지 않는다 (서버가 정규화한다)
 // - name 은 2.7 의 형식이어야 한다 (tunnel::is_valid_name). 받은 그대로 싣는다
 // - candidates 는 1개 이상 MAX_CANDIDATES(8) 이하. 넘으면 부르는 쪽이 먼저 자른다 (8.4 의 6번)
-// - departed, confirm 은 MAX_PEERS - 1 이하
+// - departed, confirm, reject 는 MAX_PEERS - 1 이하
 //
 // 후보의 값(포트 0, 루프백)은 보지 않는다. 그것은 서버의 위생 거부이고 형 위반이 아니다 (4.4).
 
@@ -162,7 +162,8 @@ struct Candidate {
                                                         const PeerToken& token);
 [[nodiscard]] std::optional<std::string> host_report_body(
     std::string_view room_id, std::uint32_t peer_id, const PeerToken& token,
-    std::span<const std::uint32_t> departed, std::span<const std::uint32_t> confirm);
+    std::span<const std::uint32_t> departed, std::span<const std::uint32_t> confirm,
+    std::span<const std::uint32_t> reject, bool lock);
 
 // 2.1 room_id 형식. 대소문자를 가리지 않는다. 요청에 넣기 전 검사에 쓴다.
 [[nodiscard]] bool is_room_id_input(std::string_view text) noexcept;
@@ -188,6 +189,7 @@ enum class Failure : std::uint8_t {
     kRoomExpired,
     kRoomFull,
     kNameTaken,
+    kRoomLocked,
     kUnauthorized,
     kRateLimited,
     kInternal,

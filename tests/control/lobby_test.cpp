@@ -457,7 +457,7 @@ TEST_CASE("lobby: fail lines carry the code, the peer and the sentence of archit
         {FailCode::kStunDiscoveryFailed, "-",
          "FAIL STUN_DISCOVERY_FAILED - Could not find this computer's internet address. Check the network connection and try again."},
         {FailCode::kControlPlaneExchangeFailed, "-",
-         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name."},
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you."},
         {FailCode::kHolePunchTimeout, "Bob",
          "FAIL HOLE_PUNCH_TIMEOUT Bob Could not make a direct connection to the other player. Try again with one of you on a different network."},
         {FailCode::kPeerHandshakeFailed, "bob_01",
@@ -504,6 +504,16 @@ TEST_CASE("lobby: parse_lobby_command table") {
         {"name a-b", true, K::kName, "a-b", false},
         {"help", true, K::kHelp, "", false},
         {"help me", true, K::kHelp, "", true},
+        {"approve Bob", true, K::kApprove, "Bob", false},
+        {"approve", true, K::kApprove, "", false},
+        {"approve Bob Carol", true, K::kApprove, "Bob", true},
+        {"reject\tbob", true, K::kReject, "bob", false},
+        {"reject", true, K::kReject, "", false},
+        {"lock", true, K::kLock, "", false},
+        {"lock now", true, K::kLock, "", true},
+        {"unlock", true, K::kUnlock, "", false},
+        {"Approve Bob", false, K::kHost, "", false},
+        {"unlocked", false, K::kHost, "", false},
         {"Help", false, K::kHost, "", false},
         {"Name Bob", false, K::kHost, "", false},
         {"nameBob", false, K::kHost, "", false},
@@ -575,6 +585,7 @@ TEST_CASE("lobby: timer values match the documents") {
     CHECK(kMaxTries == 3);              // control_plane.md 8.3
     CHECK(kGetPeersPollMs == 500);      // protocol.md 11장
     CHECK(kGetPeersDeadlineMs == 60000);  // protocol.md 11장
+    CHECK(kApprovalWindowMs == 45000);    // protocol.md 11장 승인 창
 }
 
 TEST_CASE("lobby: owns_timer is an exact allow list") {
@@ -596,6 +607,11 @@ TEST_CASE("lobby: owns_timer is an exact allow list") {
     CHECK_FALSE(Lobby::owns_timer("control.punch.-7"));
     CHECK_FALSE(Lobby::owns_timer("control.punch.4294967296"));
     CHECK_FALSE(Lobby::owns_timer("control.punch7"));
+    // 참가 요청마다 하나인 승인 창.
+    CHECK(Lobby::owns_timer("control.approval.21"));
+    CHECK_FALSE(Lobby::owns_timer("control.approval."));
+    CHECK_FALSE(Lobby::owns_timer("control.approval.2x"));
+    CHECK_FALSE(Lobby::owns_timer("control.approval21"));
 }
 
 // ---------------------------------------------------------------- 명령을 받는 때 (architecture.md 3.5)
@@ -1225,23 +1241,6 @@ TEST_CASE("lobby: host_report starts at the create_room response and resets on e
     CHECK(sim.count_sent(http::Op::kHostReport) == 2);
 }
 
-TEST_CASE("lobby: a full room reports every 30s") {
-    Sim sim;
-    sim.host_settled();
-    sim.advance(kHostReportOpenMs);
-    sim.reply(report({unready(21), unready(22), unready(23), unready(24)}));
-    sim.advance(kHostReportOpenMs);
-    const Millis full_send = sim.now;
-    REQUIRE(sim.count_sent(http::Op::kHostReport) == 2);
-    CHECK(sim.timers.find(kHostReportTimer)->second == full_send + kHostReportFullMs);
-    sim.reply(report({unready(21), unready(22), unready(23)}));
-    sim.advance(kHostReportFullMs - 1);
-    CHECK(sim.count_sent(http::Op::kHostReport) == 2);
-    sim.advance(1);
-    CHECK(sim.count_sent(http::Op::kHostReport) == 3);
-    CHECK(sim.timers.find(kHostReportTimer)->second == sim.now + kHostReportOpenMs);
-}
-
 TEST_CASE("lobby: host requests wait for the pending one") {
     // register_candidate 가 미결인 동안 host_report 주기가 온다. 응답 직후에 보낸다.
     {
@@ -1349,30 +1348,6 @@ TEST_CASE("lobby: host_report rate_limited and transient errors keep the cycle")
         CHECK(sim.count_fail() == 0);
         CHECK_FALSE(sim.lobby.in_lobby());
     }
-}
-
-TEST_CASE("lobby: host confirms unready peers and announces each ready peer once") {
-    Sim sim;
-    sim.host_settled();
-    sim.advance(kHostReportOpenMs);
-    CHECK(body_ids(sim.in_flight->body, "confirm").empty());
-    CHECK(body_ids(sim.in_flight->body, "departed").empty());
-
-    sim.reply(report({unready(21), ready(22, {cand("198.51.100.22", 6000)}), ready(23, {})}));
-    REQUIRE(sim.count_log("control.peers") == 1);
-    CHECK(sim.last_log("control.peers")->fields[0].value == "22");
-
-    sim.advance(kHostReportOpenMs);
-    CHECK(body_ids(sim.in_flight->body, "confirm") == std::vector<std::int64_t>{21});
-    sim.reply(report({ready(21, {cand("198.51.100.21", 6000)}), ready(22, {cand("198.51.100.22", 6000)}),
-                      ready(23, {cand("198.51.100.23", 6000)})}));
-    CHECK(sim.count_log("control.peers") == 3);  // 21 과 23 이 새로 섰다. 22 는 다시 내지 않는다
-
-    sim.advance(kHostReportOpenMs);
-    CHECK(body_ids(sim.in_flight->body, "confirm").empty());
-    sim.reply(report({ready(21, {cand("198.51.100.21", 6000)})}));
-    CHECK(sim.count_log("control.peers") == 3);
-    CHECK(sim.count_fail() == 0);
 }
 
 // ---------------------------------------------------------------- 요청 큐 (concurrency.md 8장)
@@ -1925,9 +1900,10 @@ TEST_CASE("lobby: the host opens pairs only after the room is set and once per p
     CHECK(sim.opened[0].role == LobbyRole::kHost);
     CHECK_FALSE(sim.opened[0].request.peer_is_host);
     CHECK(sim.opened[0].request.peer_name == "Bob");
+    // 수락하지 않은 참가 요청은 명부에 넣지 않는다 (protocol.md 5.7).
     REQUIRE(sim.roster_sets.size() == 1);
-    CHECK(sim.roster_sets[0].size() == 2);
-    CHECK(sim.roster_sets[0][1].name == "Carol");
+    REQUIRE(sim.roster_sets[0].size() == 1);
+    CHECK(sim.roster_sets[0][0].name == "Bob");
 
     sim.advance(kHostReportOpenMs);
     sim.reply(report({ready_at(21, ip("10.100.0.3"), "Bob", 0), ready_at(22, ip("10.100.0.4"), "Carol", 0)}));
@@ -2114,6 +2090,466 @@ TEST_CASE("lobby: a pair that ends while a departed report is pending is reporte
     CHECK(sim.lobby.departed() == std::vector<std::uint32_t>{22});
 }
 
+// ---------------------------------------------------------------- 방 참가 통제 (control_plane.md 4.6 수락과 거절, FR-17)
+
+namespace {
+
+bool has_guide_with(const Sim& sim, std::string_view part) {
+    return std::any_of(sim.guides.begin(), sim.guides.end(),
+                       [&](const std::string& g) { return g.find(part) != std::string::npos; });
+}
+
+bool body_bool(const std::string& body, std::string_view key) {
+    const json::Value v = parse_body(body);
+    const json::Value* item = v.find(key);
+    REQUIRE(item != nullptr);
+    REQUIRE(item->as_bool().has_value());
+    return *item->as_bool();
+}
+
+}  // namespace
+
+
+namespace {
+
+std::string approval(std::uint32_t peer_id) {
+    return std::string(kApprovalTimerPrefix) + std::to_string(peer_id);
+}
+
+Reply<HostReport> report_confirmed(std::vector<std::uint32_t> confirmed, std::vector<PeerView> list) {
+    return Reply<HostReport>{Outcome::kSuccess, Failure::kNone,
+                             HostReport{120, {}, std::move(confirmed), std::move(list)}};
+}
+
+std::vector<std::string> request_names(const Lobby& lobby) {
+    std::vector<std::string> names;
+    for (const auto& r : lobby.join_requests()) {
+        names.push_back(r.name);
+    }
+    return names;
+}
+
+// 시계를 100ms 씩 t 까지 돌리며 나간 host_report 마다 list 로 바로 답한다.
+void run_until(Sim& sim, Millis t, const std::vector<PeerView>& list) {
+    while (sim.now < t) {
+        sim.advance(std::min<Millis>(100, t - sim.now));
+        if (sim.in_flight && sim.in_flight->op == http::Op::kHostReport) {
+            sim.reply(report(list));
+        }
+    }
+}
+
+std::size_t count_rejects_sent(const Sim& sim) {
+    std::size_t n = 0;
+    for (const auto& s : sim.sent) {
+        if (s.request.op == http::Op::kHostReport && !body_ids(s.request.body, "reject").empty()) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("lobby admission: confirm carries only approved peers until confirmed or ready") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob"), unready_named(22, "Carol")}));
+    CHECK(sim.count_log("admission.request") == 2);
+    CHECK(sim.armed(approval(21)));
+    CHECK(sim.armed(approval(22)));
+    CHECK(request_names(sim.lobby) == std::vector<std::string>{"Bob", "Carol"});
+    CHECK(has_guide_with(sim, "Bob wants to join"));
+
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_ids(sim.in_flight->body, "confirm").empty());  // 수락 전에는 담지 않는다
+    sim.reply(report({unready_named(21, "Bob"), unready_named(22, "Carol")}));
+    CHECK(sim.count_log("admission.request") == 2);  // 다시 알리지 않는다
+
+    // 수락하면 바로 보고한다. 이름은 대소문자를 무시한다.
+    const auto reports = sim.count_sent(http::Op::kHostReport);
+    sim.command("approve bob");
+    REQUIRE(sim.count_sent(http::Op::kHostReport) == reports + 1);
+    CHECK(body_ids(sim.in_flight->body, "confirm") == std::vector<std::int64_t>{21});
+    CHECK(sim.count_log("admission.approve") == 1);
+    CHECK_FALSE(sim.armed(approval(21)));
+    CHECK(sim.armed(approval(22)));
+    CHECK(request_names(sim.lobby) == std::vector<std::string>{"Carol"});
+
+    // 후보가 없어 건너뛰었다. 다음 보고에도 담는다. 실패한 보고 뒤에도 담는다.
+    sim.reply(report({unready_named(21, "Bob"), unready_named(22, "Carol")}));
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_ids(sim.in_flight->body, "confirm") == std::vector<std::int64_t>{21});
+    sim.reply(err<HostReport>(Outcome::kTransient, Failure::kInternal));
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_ids(sim.in_flight->body, "confirm") == std::vector<std::int64_t>{21});
+
+    // confirmed 에 나오면 뺀다.
+    sim.reply(report_confirmed({21}, {ready_at(21, ip("10.100.0.3"), "Bob", 0), unready_named(22, "Carol")}));
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_ids(sim.in_flight->body, "confirm").empty());
+    CHECK(sim.count_fail() == 0);
+}
+
+TEST_CASE("lobby admission: an approved peer leaves confirm when confirmed, seen ready or gone") {
+    for (const std::string_view how : {"confirmed", "ready", "gone"}) {
+        INFO("how=" << how);
+        Sim sim;
+        sim.host_settled();
+        sim.advance(kHostReportOpenMs);
+        sim.reply(report({unready_named(21, "Bob")}));
+        sim.command("approve Bob");
+        if (how == "confirmed") {
+            sim.reply(report_confirmed({21}, {unready_named(21, "Bob")}));  // ready 와 따로 본다
+        } else if (how == "ready") {
+            sim.reply(report({ready_at(21, ip("10.100.0.3"), "Bob", 0)}));  // confirmed 는 비었다
+        } else {
+            sim.reply(report({}));
+        }
+        sim.advance(kHostReportOpenMs);
+        REQUIRE(sim.in_flight.has_value());
+        CHECK(body_ids(sim.in_flight->body, "confirm").empty());
+    }
+}
+
+TEST_CASE("lobby admission: an answer while a request is pending goes out right after the reply") {
+    for (const std::string_view line : {"approve Bob", "reject Bob", "lock"}) {
+        INFO("line=" << line);
+        Sim sim;
+        sim.host_settled();
+        sim.advance(kHostReportOpenMs);
+        sim.reply(report({unready_named(21, "Bob")}));
+        sim.advance(kHostReportOpenMs);
+        REQUIRE(sim.in_flight.has_value());
+        const auto reports = sim.count_sent(http::Op::kHostReport);
+        sim.command(line);
+        CHECK(sim.count_sent(http::Op::kHostReport) == reports);
+        sim.reply(report({unready_named(21, "Bob")}));
+        REQUIRE(sim.count_sent(http::Op::kHostReport) == reports + 1);
+        CHECK(sim.sent.back().at == sim.now);
+        // 미룬 호출이 그 답을 싣는다.
+        const std::string& body = sim.sent.back().request.body;
+        CHECK((body_ids(body, "confirm") == std::vector<std::int64_t>{21}) == (line == "approve Bob"));
+        CHECK((body_ids(body, "reject") == std::vector<std::int64_t>{21}) == (line == "reject Bob"));
+        CHECK(body_bool(body, "lock") == (line == "lock"));
+    }
+}
+
+TEST_CASE("lobby admission: reject is reported until a success and the peer stops being a request") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob")}));
+    const auto reports = sim.count_sent(http::Op::kHostReport);
+    sim.command("reject Bob");
+    REQUIRE(sim.count_sent(http::Op::kHostReport) == reports + 1);
+    CHECK(body_ids(sim.in_flight->body, "reject") == std::vector<std::int64_t>{21});
+    CHECK(body_ids(sim.in_flight->body, "confirm").empty());
+    const LogLine* log = sim.last_log("admission.reject");
+    REQUIRE(log != nullptr);
+    CHECK(log->fields[1].value == "host");
+    CHECK_FALSE(sim.armed(approval(21)));
+    CHECK(sim.lobby.join_requests().empty());
+
+    // 실패하면 다음 호출에 다시 담는다. 성공하면 뺀다.
+    sim.reply(err<HostReport>(Outcome::kDefinite, Failure::kRateLimited));  // 4.6: 다음 주기에 다시 부른다
+    sim.advance(kHostReportOpenMs);
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(body_ids(sim.in_flight->body, "reject") == std::vector<std::int64_t>{21});
+    sim.reply(report({unready_named(21, "Bob")}));  // 아직 보여도 참가 요청이 아니다
+    CHECK(sim.lobby.join_requests().empty());
+    CHECK(sim.count_log("admission.request") == 1);
+    CHECK_FALSE(sim.armed(approval(21)));
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_ids(sim.in_flight->body, "reject").empty());
+    sim.reply(report({}));
+    sim.command("approve Bob");
+    CHECK(sim.last_log("console.rejected")->fields[0].value == "no_request");
+}
+
+TEST_CASE("lobby admission: a reject of a peer that left the reply is not reported") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob")}));
+    sim.advance(kHostReportOpenMs);
+    REQUIRE(sim.in_flight.has_value());
+    sim.command("reject Bob");  // 미결 응답 직후에 나간다
+    sim.reply(report({}));       // 그 사이 서버가 21 을 지웠다
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(body_ids(sim.in_flight->body, "reject").empty());
+}
+
+TEST_CASE("lobby admission: the approval window turns away an unanswered request after 45s") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.advance(700);  // 응답이 늦게 온다. 창은 응답을 받은 때부터다
+    const Millis seen = sim.now;
+    const std::vector<PeerView> list = {unready_named(21, "Bob")};
+    sim.reply(report(list));
+    REQUIRE(sim.armed(approval(21)));
+    CHECK(sim.timers.at(approval(21)) == seen + kApprovalWindowMs);
+
+    run_until(sim, seen + kApprovalWindowMs - 1, list);
+    CHECK(count_rejects_sent(sim) == 0);
+    run_until(sim, seen + kApprovalWindowMs, list);
+    REQUIRE(count_rejects_sent(sim) == 1);
+    CHECK(sim.sent.back().at == seen + kApprovalWindowMs);  // 바로 보낸다
+    CHECK(body_ids(sim.sent.back().request.body, "reject") == std::vector<std::int64_t>{21});
+    const LogLine* log = sim.last_log("admission.reject");
+    REQUIRE(log != nullptr);
+    CHECK(log->fields[1].value == "timeout");
+    CHECK(has_guide_with(sim, "Bob was not answered in time"));
+    CHECK(sim.lobby.join_requests().empty());
+}
+
+TEST_CASE("lobby admission: approving just before the window ends keeps the peer") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    const Millis seen = sim.now;
+    const std::vector<PeerView> list = {unready_named(21, "Bob")};
+    sim.reply(report(list));
+    run_until(sim, seen + kApprovalWindowMs - 1, list);
+    if (sim.in_flight) {
+        sim.reply(report(list));
+    }
+    sim.command("approve Bob");
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(body_ids(sim.in_flight->body, "confirm") == std::vector<std::int64_t>{21});
+    run_until(sim, seen + 2 * kApprovalWindowMs, list);
+    CHECK(count_rejects_sent(sim) == 0);
+    CHECK(sim.count_log("admission.reject") == 0);
+    CHECK(body_ids(sim.sent.back().request.body, "confirm") == std::vector<std::int64_t>{21});
+}
+
+TEST_CASE("lobby admission: a request that leaves the reply loses its window") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob")}));
+    REQUIRE(sim.armed(approval(21)));
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({}));
+    CHECK_FALSE(sim.armed(approval(21)));
+    run_until(sim, sim.now + 2 * kApprovalWindowMs, {});
+    CHECK(count_rejects_sent(sim) == 0);
+}
+
+TEST_CASE("lobby admission: lock is in every host_report and a change is sent at once") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_bool(sim.in_flight->body, "lock") == false);
+    sim.reply(report());
+    const auto reports = sim.count_sent(http::Op::kHostReport);
+    sim.command("lock");
+    REQUIRE(sim.count_sent(http::Op::kHostReport) == reports + 1);
+    CHECK(body_bool(sim.in_flight->body, "lock") == true);
+    CHECK(sim.lobby.locked());
+    sim.reply(err<HostReport>(Outcome::kTransient, Failure::kInternal));
+    sim.advance(kHostReportOpenMs);
+    CHECK(body_bool(sim.in_flight->body, "lock") == true);  // 실패해도 다음 호출이 같은 상태를 보낸다
+    sim.reply(report());
+
+    // 이미 잠긴 방의 lock 은 아무것도 하지 않는다.
+    const auto warns = sim.count_log("console.rejected");
+    sim.command("lock");
+    CHECK(sim.count_sent(http::Op::kHostReport) == reports + 2);
+    CHECK(sim.count_log("console.rejected") == warns);
+    sim.command("unlock");
+    REQUIRE(sim.count_sent(http::Op::kHostReport) == reports + 3);
+    CHECK(body_bool(sim.in_flight->body, "lock") == false);
+    sim.reply(report());
+    sim.command("unlock");
+    CHECK(sim.count_sent(http::Op::kHostReport) == reports + 3);
+    CHECK(sim.count_log("admission.lock") == 2);
+
+    // 방을 세울 때는 거짓이다.
+    sim.command("lock");
+    sim.reply(report());
+    sim.command("leave");
+    sim.command("host");
+    sim.reply(issued());
+    sim.advance(kHostReportOpenMs);
+    REQUIRE(sim.in_flight->op == http::Op::kHostReport);
+    CHECK(body_bool(sim.in_flight->body, "lock") == false);
+}
+
+TEST_CASE("lobby admission: host command acceptance table") {
+    // architecture.md 3.5 방의 호스트 명령. reason 이 비면 받은 것이고 host_report 를 하나 보낸다.
+    enum class At { kLobby, kPlayer, kHostIssuing, kHostStun, kHostRequest, kHostRoomEnded };
+    struct Row {
+        At at;
+        std::string_view line;
+        std::string_view reason;
+    };
+    const Row rows[] = {
+        {At::kLobby, "approve Bob", "not_host"},
+        {At::kLobby, "lock", "not_host"},
+        {At::kPlayer, "approve Host", "not_host"},
+        {At::kPlayer, "unlock", "not_host"},
+        {At::kHostIssuing, "lock", "room_closed"},
+        {At::kHostIssuing, "approve Bob", "no_request"},
+        {At::kHostStun, "lock", ""},
+        {At::kHostRequest, "approve Bob", ""},
+        {At::kHostRequest, "approve BOB", ""},
+        {At::kHostRequest, "reject bob", ""},
+        {At::kHostRequest, "lock", ""},
+        {At::kHostRequest, "approve", "missing_name"},
+        {At::kHostRequest, "reject", "missing_name"},
+        {At::kHostRequest, "approve Bob Carol", "extra_argument"},
+        {At::kHostRequest, "lock now", "extra_argument"},
+        {At::kHostRequest, "approve Dave", "no_request"},
+        {At::kHostRequest, "approve Carol", "no_request"},  // ready 인 상대는 참가 요청이 아니다
+        {At::kHostRoomEnded, "lock", "room_closed"},
+        {At::kHostRoomEnded, "approve Bob", "no_request"},
+    };
+    for (const auto& row : rows) {
+        INFO("at=" << static_cast<int>(row.at) << " line=[" << row.line << "]");
+        Sim sim;
+        switch (row.at) {
+            case At::kLobby:
+                break;
+            case At::kPlayer:
+                setup(sim, Setup::kPlayerSettled);
+                break;
+            case At::kHostIssuing:
+                sim.command("host");
+                break;
+            case At::kHostStun:
+                sim.host_to_stun();
+                break;
+            case At::kHostRequest:
+                sim.host_settled();
+                sim.advance(kHostReportOpenMs);
+                sim.reply(report({unready_named(21, "Bob"), ready_at(22, ip("10.100.0.4"), "Carol", 0)}));
+                break;
+            case At::kHostRoomEnded:
+                sim.host_settled();
+                sim.advance(kHostReportOpenMs);
+                sim.reply(report({unready_named(21, "Bob"), ready_at(22, ip("10.100.0.4"), "Carol", 0)}));
+                sim.advance(kHostReportOpenMs);
+                sim.reply(err<HostReport>(Outcome::kDefinite, Failure::kRoomExpired));
+                REQUIRE(sim.lobby.room_ended());  // 22 와의 세션이 남아 방에 있다
+                break;
+        }
+        const auto sent_before = sim.sent.size();
+        const auto warns = sim.count_log("console.rejected");
+        sim.command(row.line);
+        if (row.reason.empty()) {
+            CHECK(sim.count_log("console.rejected") == warns);
+            REQUIRE(sim.sent.size() == sent_before + 1);
+            CHECK(sim.sent.back().request.op == http::Op::kHostReport);
+        } else {
+            CHECK(sim.sent.size() == sent_before);
+            REQUIRE(sim.count_log("console.rejected") == warns + 1);
+            CHECK(sim.last_log("console.rejected")->fields[0].value == row.reason);
+        }
+    }
+}
+
+TEST_CASE("lobby admission: the roster has approved peers and no join requests") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob")}));
+    REQUIRE_FALSE(sim.roster_sets.empty());
+    CHECK(sim.roster_sets.back().empty());
+    const auto sets = sim.roster_sets.size();
+    sim.command("approve Bob");  // 수락은 명부의 변화다. 응답을 기다리지 않는다
+    REQUIRE(sim.roster_sets.size() == sets + 1);
+    REQUIRE(sim.roster_sets.back().size() == 1);
+    CHECK(sim.roster_sets.back()[0].peer_id == 21);
+    sim.reply(report({unready_named(21, "Bob")}));
+    REQUIRE(sim.roster_sets.back().size() == 1);
+    CHECK(sim.roster_sets.back()[0].peer_id == 21);
+}
+
+TEST_CASE("lobby admission: a room that ends on the server drops its join requests") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({ready_at(21, ip("10.100.0.3"), "Bob", 0), unready_named(22, "Carol")}));
+    REQUIRE(sim.armed(approval(22)));
+    sim.advance(kHostReportOpenMs);
+    sim.reply(err<HostReport>(Outcome::kDefinite, Failure::kRoomExpired));
+    REQUIRE_FALSE(sim.lobby.in_lobby());  // 21 과의 세션이 남는다
+    CHECK_FALSE(sim.armed(approval(22)));
+    CHECK(sim.lobby.join_requests().empty());
+    sim.advance(2 * kApprovalWindowMs);
+    CHECK(sim.count_log("admission.reject") == 0);
+}
+
+TEST_CASE("lobby admission: the host room guide shows the lock state and the requests") {
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({unready_named(21, "Bob")}));
+    sim.guides.clear();
+    sim.command("help");
+    CHECK(has_guide_with(sim, "The room is open"));
+    CHECK(has_guide_with(sim, "Join request: Bob"));
+    CHECK(has_guide_with(sim, "approve <name>"));
+    sim.command("lock");
+    sim.guides.clear();
+    sim.command("help");
+    CHECK(has_guide_with(sim, "The room is locked"));
+    // 플레이어의 방 안내에는 호스트 명령이 없다.
+    Sim player;
+    setup(player, Setup::kPlayerSettled);
+    player.command("help");
+    CHECK_FALSE(has_guide_with(player, "approve <name>"));
+}
+
+TEST_CASE("lobby: host_report interval table") {
+    // control_plane.md 4.6 간격. 빈 자리가 있으면 5초, 정원이면 30초. 정원이어도 직전 응답에 ready 가 거짓인 피어가
+    // 있거나 보고하지 못한 departed, 수락, 거절이 있으면 5초다. 간격은 송신 때 정한다.
+    const auto r = [](std::uint32_t id) { return ready_at(id, ip("10.100.0.3"), "p" + std::to_string(id), 0); };
+    struct Row {
+        std::string_view why;
+        std::vector<PeerView> peers;
+        Millis interval;
+    };
+    const Row rows[] = {
+        {"empty room", {}, kHostReportOpenMs},
+        {"three ready", {r(21), r(22), r(23)}, kHostReportOpenMs},
+        {"four ready is full", {r(21), r(22), r(23), r(24)}, kHostReportFullMs},
+        {"full with a join request", {r(21), r(22), r(23), unready_named(24, "Dave")}, kHostReportOpenMs},
+    };
+    for (const auto& row : rows) {
+        INFO(row.why);
+        Sim sim;
+        sim.host_settled();
+        sim.advance(kHostReportOpenMs);
+        sim.reply(report(row.peers));
+        sim.advance(kHostReportOpenMs);
+        REQUIRE(sim.in_flight.has_value());
+        CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + row.interval);
+    }
+    // 보고하지 못한 departed 가 남으면 정원이어도 5초다.
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    sim.reply(report({r(21), r(22), r(23), r(24)}));
+    sim.session(21, SessionState::kClosed);  // 정원이고 모두 ready 인 응답 뒤에 끝난다
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(body_ids(sim.in_flight->body, "departed") == std::vector<std::int64_t>{21});
+    CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + kHostReportOpenMs);
+    sim.reply(err<HostReport>(Outcome::kTransient, Failure::kInternal));
+    sim.advance(kHostReportOpenMs);
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(body_ids(sim.in_flight->body, "departed") == std::vector<std::int64_t>{21});
+    CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + kHostReportOpenMs);
+    // 보고하면 다시 30초다.
+    sim.reply(report({r(21), r(22), r(23), r(24)}));
+    sim.advance(kHostReportOpenMs);
+    REQUIRE(sim.in_flight.has_value());
+    CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + kHostReportFullMs);
+}
+
 // ---------------------------------------------------------------- 안내 줄 (architecture.md 3.5 로비 안내)
 
 namespace {
@@ -2169,7 +2605,7 @@ TEST_CASE("lobby guide: help shows the lobby guide in the lobby and the room gui
 TEST_CASE("lobby guide: every rejected lobby command shows one guide line") {
     // 거부는 로그 한 줄과 안내 한 줄이다. 안내는 사유마다 다르다.
     struct Row {
-        std::string_view setup;  // "" 로비, "room" 방을 세운 호스트
+        std::string_view setup;  // "" 로비, "room" 방을 세운 호스트, "issuing" create_room 미결
         std::string_view line;
         std::string_view reason;
     };
@@ -2182,27 +2618,34 @@ TEST_CASE("lobby guide: every rejected lobby command shows one guide line") {
         {"", "name a-b", "bad_name"},
         {"room", "host", "not_in_lobby"},
         {"room", "name Bob", "not_in_lobby"},
+        {"", "lock", "not_host"},
+        {"room", "approve Bob", "no_request"},
+        {"issuing", "unlock", "room_closed"},
     };
-    std::vector<std::string> seen;
+    std::map<std::string, std::string, std::less<>> by_reason;
     for (const auto& row : rows) {
         INFO("line=" << row.line);
         Sim sim;
         if (row.setup == "room") {
             sim.host_settled();
+        } else if (row.setup == "issuing") {
+            sim.command("host");
         }
         sim.guides.clear();
         const std::size_t before = sim.count_log("console.rejected");
         sim.command(row.line);
         REQUIRE(sim.count_log("console.rejected") == before + 1);
+        CHECK(sim.last_log("console.rejected")->fields[0].value == row.reason);
         REQUIRE(sim.guides.size() == 1);
-        seen.push_back(sim.guides[0]);
+        // 같은 사유는 같은 안내다.
+        const auto [it, added] = by_reason.emplace(std::string(row.reason), sim.guides[0]);
+        CHECK(it->second == sim.guides[0]);
     }
-    // 사유가 다르면 안내도 다르다. 같은 사유(not_in_lobby)는 같은 안내다.
-    CHECK(seen[6] == seen[7]);
-    for (std::size_t i = 0; i < 6; ++i) {
-        for (std::size_t j = i + 1; j < 7; ++j) {
-            INFO("i=" << i << " j=" << j);
-            CHECK(seen[i] != seen[j]);
+    // 사유가 다르면 안내도 다르다.
+    for (auto a = by_reason.begin(); a != by_reason.end(); ++a) {
+        for (auto b = std::next(a); b != by_reason.end(); ++b) {
+            INFO("reasons=" << a->first << "," << b->first);
+            CHECK(a->second != b->second);
         }
     }
 }

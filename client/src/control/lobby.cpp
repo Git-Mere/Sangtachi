@@ -30,7 +30,7 @@ std::string_view fail_sentence(FailCode code) noexcept {
         case FailCode::kStunDiscoveryFailed:
             return "Could not find this computer's internet address. Check the network connection and try again.";
         case FailCode::kControlPlaneExchangeFailed:
-            return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name.";
+            return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you.";
         case FailCode::kHolePunchTimeout:
             return "Could not make a direct connection to the other player. Try again with one of you on a different network.";
         case FailCode::kPeerHandshakeFailed:
@@ -38,7 +38,7 @@ std::string_view fail_sentence(FailCode code) noexcept {
         case FailCode::kTunnelDropped:
             return "The connection to the other player was lost. They may have left, or the network is unstable.";
     }
-    return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name.";
+    return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you.";
 }
 
 FailCode to_fail_code(peer::SessionFailure failure) noexcept {
@@ -109,6 +109,16 @@ std::optional<LobbyCommand> parse_lobby_command(std::string_view line) {
         command.argument = std::string(next_word(rest));
     } else if (head == "help") {
         command.kind = LobbyCommandKind::kHelp;
+    } else if (head == "approve") {
+        command.kind = LobbyCommandKind::kApprove;
+        command.argument = std::string(next_word(rest));
+    } else if (head == "reject") {
+        command.kind = LobbyCommandKind::kReject;
+        command.argument = std::string(next_word(rest));
+    } else if (head == "lock") {
+        command.kind = LobbyCommandKind::kLock;
+    } else if (head == "unlock") {
+        command.kind = LobbyCommandKind::kUnlock;
     } else {
         return std::nullopt;
     }
@@ -163,6 +173,10 @@ std::string_view command_token(LobbyCommandKind kind) noexcept {
         case LobbyCommandKind::kLeave: return "leave";
         case LobbyCommandKind::kName:  return "name";
         case LobbyCommandKind::kHelp:  return "help";
+        case LobbyCommandKind::kApprove: return "approve";
+        case LobbyCommandKind::kReject:  return "reject";
+        case LobbyCommandKind::kLock:    return "lock";
+        case LobbyCommandKind::kUnlock:  return "unlock";
     }
     return "host";
 }
@@ -185,6 +199,9 @@ std::string_view rejected_guide(std::string_view reason) noexcept {
     if (reason == "bad_room")        return "  A room code is 6 characters. Check the code and try again.";
     if (reason == "missing_name")    return "  Type the new name after name.";
     if (reason == "bad_name")        return "  A name is 1-16 letters, digits or _.";
+    if (reason == "not_host")        return "  Only the host of a room can do that.";
+    if (reason == "no_request")      return "  There is no join request from that name.";
+    if (reason == "room_closed")     return "  The room is not open on the server.";
     return "  That command is not available now. Type help to see the commands.";
 }
 
@@ -223,18 +240,26 @@ Reply<Peers> as_player_reply(const Reply<Peers>& reply) {
     return reply;
 }
 
-std::string punch_timer(std::uint32_t peer_id) {
-    std::string name(kPunchTimerPrefix);
+std::string peer_timer(std::string_view prefix, std::uint32_t peer_id) {
+    std::string name(prefix);
     name.append(std::to_string(peer_id));
     return name;
 }
 
-// `control.punch.<10진수>` 의 peer_id. 형식이 아니면 비어 있다.
-std::optional<std::uint32_t> punch_timer_peer(std::string_view name) noexcept {
-    if (name.substr(0, kPunchTimerPrefix.size()) != kPunchTimerPrefix) {
+std::string punch_timer(std::uint32_t peer_id) {
+    return peer_timer(kPunchTimerPrefix, peer_id);
+}
+
+std::string approval_timer(std::uint32_t peer_id) {
+    return peer_timer(kApprovalTimerPrefix, peer_id);
+}
+
+// `<prefix><10진수>` 의 peer_id. 형식이 아니면 비어 있다.
+std::optional<std::uint32_t> timer_peer(std::string_view name, std::string_view prefix) noexcept {
+    if (name.substr(0, prefix.size()) != prefix) {
         return std::nullopt;
     }
-    const std::string_view digits = name.substr(kPunchTimerPrefix.size());
+    const std::string_view digits = name.substr(prefix.size());
     if (digits.empty()) {
         return std::nullopt;
     }
@@ -262,6 +287,17 @@ std::vector<network::Endpoint> endpoints(const std::vector<Candidate>& candidate
 
 bool contains(const std::vector<std::uint32_t>& ids, std::uint32_t id) noexcept {
     return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+void erase_id(std::vector<std::uint32_t>& ids, std::uint32_t id) {
+    ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+}
+
+// 방 안의 이름 유일성은 대소문자를 무시한다 (control_plane.md 2.7). 이름은 ASCII 다.
+bool same_name(std::string_view a, std::string_view b) noexcept {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(), [&](char x, char y) { return lower(x) == lower(y); });
 }
 
 }  // namespace
@@ -318,6 +354,17 @@ void Lobby::show_room_guide(Batch& out) const {
     out.push(GuideLine{std::string(kRule)});
     out.push(GuideLine{std::move(title)});
     out.push(GuideLine{std::string(kRule)});
+    if (role_ == LobbyRole::kHost) {
+        out.push(GuideLine{locked_ ? "   The room is locked. New players cannot join."
+                                   : "   The room is open. New players need your approval."});
+        for (const JoinRequest& request : join_requests()) {
+            out.push(GuideLine{"   Join request: " + request.name});
+        }
+        out.push(GuideLine{"    approve <name> Let a player in"});
+        out.push(GuideLine{"    reject <name>  Turn a player away"});
+        out.push(GuideLine{"    lock           Stop new players from joining"});
+        out.push(GuideLine{"    unlock         Let new players ask to join again"});
+    }
     out.push(GuideLine{"    leave          Leave the room and go back to the lobby"});
     out.push(GuideLine{"    help           Show this help"});
     out.push(GuideLine{"    quit           Exit"});
@@ -333,7 +380,8 @@ std::size_t Lobby::active_pairs() const noexcept {
 
 bool Lobby::owns_timer(std::string_view name) noexcept {
     return name == kRetryTimer || name == kPollTimer || name == kDeadlineTimer ||
-           name == kHostReportTimer || punch_timer_peer(name).has_value();
+           name == kHostReportTimer || timer_peer(name, kPunchTimerPrefix).has_value() ||
+           timer_peer(name, kApprovalTimerPrefix).has_value();
 }
 
 LobbyActions Lobby::on_command(const LobbyCommand& command) {
@@ -370,6 +418,12 @@ LobbyActions Lobby::on_command(const LobbyCommand& command) {
 
     if (kind == LobbyCommandKind::kName) {
         on_name(out, command);
+        return std::move(out).finish();
+    }
+
+    if (kind == LobbyCommandKind::kApprove || kind == LobbyCommandKind::kReject ||
+        kind == LobbyCommandKind::kLock || kind == LobbyCommandKind::kUnlock) {
+        on_host_command(out, command);
         return std::move(out).finish();
     }
 
@@ -466,8 +520,127 @@ void Lobby::on_name(Batch& out, const LobbyCommand& command) {
     out.push(GuideLine{"  Name changed: " + name_});
 }
 
-void Lobby::submit(Batch& out, http::Op op, std::string body, std::vector<std::uint32_t> departed) {
-    pending_ = Pending{op, false, std::move(departed)};
+void Lobby::on_host_command(Batch& out, const LobbyCommand& command) {
+    const LobbyCommandKind kind = command.kind;
+    // 받는 때는 호스트로 방에 있을 때다 (architecture.md 3.5 방의 호스트 명령). 미결 요청이 있어도 받는다. 호출은 그
+    // 응답 직후에 나간다 (send_host_report).
+    if (in_lobby() || role_ != LobbyRole::kHost) {
+        reject(out, "not_host", kind);
+        return;
+    }
+    if (command.extra) {
+        reject(out, "extra_argument", kind);
+        return;
+    }
+
+    if (kind == LobbyCommandKind::kLock || kind == LobbyCommandKind::kUnlock) {
+        if (!reporting_) {
+            reject(out, "room_closed", kind);
+            return;
+        }
+        const bool lock = kind == LobbyCommandKind::kLock;
+        if (locked_ == lock) {
+            // 이미 그 상태면 아무것도 하지 않는다 (architecture.md 3.5).
+            out.push(GuideLine{lock ? "  The room is already locked." : "  The room is already open."});
+            return;
+        }
+        locked_ = lock;
+        std::vector<LogField> fields;
+        fields.push_back(field("locked", lock ? std::string_view("true") : std::string_view("false")));
+        out.log(LogLevel::Info, "admission.lock", std::move(fields));
+        out.push(GuideLine{lock ? "  Room locked. New players cannot join."
+                                : "  Room unlocked. New players can ask to join."});
+        send_host_report(out);
+        return;
+    }
+
+    if (command.argument.empty()) {
+        reject(out, "missing_name", kind);
+        return;
+    }
+    // 이름은 받은 때 마지막 응답의 peers 에서 peer_id 로 바꾼다. 그 뒤는 peer_id 로 한다 (architecture.md 3.5).
+    const auto it = std::find_if(last_peers_.begin(), last_peers_.end(), [&](const PeerView& peer) {
+        return is_request(peer) && same_name(peer.name, command.argument);
+    });
+    if (it == last_peers_.end()) {
+        reject(out, "no_request", kind);
+        return;
+    }
+    const std::uint32_t peer_id = it->peer_id;
+    const std::string name = it->name;
+    disarm(out, approval_timer(peer_id));
+    if (kind == LobbyCommandKind::kApprove) {
+        approved_.push_back(peer_id);
+        std::vector<LogField> fields;
+        fields.push_back(field("peer_id", std::uint64_t{peer_id}));
+        out.log(LogLevel::Info, "admission.approve", std::move(fields));
+        out.push(GuideLine{"  Approved " + name + "."});
+        // 수락은 명부의 변화다. 다음 응답을 기다리지 않는다 (protocol.md 5.7 보내는 시점).
+        if (stage_ == LobbyStage::kSettled) {
+            push_roster(out);
+        }
+        send_host_report(out);
+        return;
+    }
+    out.push(GuideLine{"  Rejected " + name + "."});
+    refuse(out, peer_id, "host");
+}
+
+void Lobby::push_roster(Batch& out) const {
+    // 명부에는 수락한 상대만 넣는다 (protocol.md 5.7). ready 가 참이거나 수락 목록에 든 것이다.
+    std::vector<tunnel::RosterPeer> roster;
+    roster.reserve(last_peers_.size());
+    for (const PeerView& peer : last_peers_) {
+        if (peer.ready || contains(approved_, peer.peer_id)) {
+            roster.push_back(tunnel::RosterPeer{peer.peer_id, peer.virtual_ip, peer.name});
+        }
+    }
+    out.push(SetRosterPeers{std::move(roster)});
+}
+
+void Lobby::refuse(Batch& out, std::uint32_t peer_id, std::string_view by) {
+    // 요청은 마지막 응답의 peers 에 있던 상대이고, 보고하지 못한 reject 도 그 안에 있다(on_host_report). 그래서
+    // MAX_PEERS - 1 을 넘지 않는다.
+    if (!contains(rejected_, peer_id)) {
+        rejected_.push_back(peer_id);
+    }
+    if (!contains(refused_, peer_id)) {
+        refused_.push_back(peer_id);
+    }
+    std::vector<LogField> fields;
+    fields.push_back(field("peer_id", std::uint64_t{peer_id}));
+    fields.push_back(field("by", by));
+    out.log(LogLevel::Info, "admission.reject", std::move(fields));
+    send_host_report(out);
+}
+
+bool Lobby::is_request(const PeerView& peer) const noexcept {
+    return !peer.ready && !contains(approved_, peer.peer_id) && !contains(refused_, peer.peer_id);
+}
+
+std::vector<JoinRequest> Lobby::join_requests() const {
+    std::vector<JoinRequest> requests;
+    for (const PeerView& peer : last_peers_) {
+        if (is_request(peer)) {
+            requests.push_back(JoinRequest{peer.peer_id, peer.name});
+        }
+    }
+    return requests;
+}
+
+Millis Lobby::report_interval() const noexcept {
+    const bool unready = std::any_of(last_peers_.begin(), last_peers_.end(),
+                                     [](const PeerView& peer) { return !peer.ready; });
+    const bool full = last_peers_.size() >= kMaxOthers;
+    if (!full || unready || !departed_.empty() || !rejected_.empty() || !approved_.empty()) {
+        return kHostReportOpenMs;
+    }
+    return kHostReportFullMs;
+}
+
+void Lobby::submit(Batch& out, http::Op op, std::string body, std::vector<std::uint32_t> departed,
+                   std::vector<std::uint32_t> reject) {
+    pending_ = Pending{op, false, std::move(departed), std::move(reject)};
     out.set_submit(SubmitRequest{op, std::move(body), peer_id_});
 }
 
@@ -487,18 +660,17 @@ void Lobby::send_host_report(Batch& out) {
         return;
     }
     report_due_ = false;
-    // 보고하지 못한 departed 를 전부 싣는다 (control_plane.md 4.6). 성공 응답에서 실었던 것을 뺀다.
+    // 보고하지 못한 departed 와 reject 를 전부 싣는다 (control_plane.md 4.6). 성공 응답에서 실었던 것을 뺀다.
     std::optional<std::string> body =
-        host_report_body(room_id_, peer_id_, *token_, departed_, confirm_);
+        host_report_body(room_id_, peer_id_, *token_, departed_, approved_, rejected_, locked_);
     if (!body) {
         fail(out, FailCode::kControlPlaneExchangeFailed);
         return;
     }
-    // 주기는 매 송신에서 다시 센다 (protocol.md 11장 타이머). 간격은 직전 응답의 peers 길이로 정한다 (4.6).
+    // 주기는 매 송신에서 다시 센다 (protocol.md 11장 타이머).
     disarm(out, kHostReportTimer);
-    arm(out, kHostReportTimer,
-        last_peer_count_ >= kMaxOthers ? kHostReportFullMs : kHostReportOpenMs);
-    submit(out, http::Op::kHostReport, std::move(*body), departed_);
+    arm(out, kHostReportTimer, report_interval());
+    submit(out, http::Op::kHostReport, std::move(*body), departed_, rejected_);
 }
 
 void Lobby::run_due(Batch& out) {
@@ -577,10 +749,21 @@ void Lobby::end_room(Batch& out) {
         fields.push_back(field("code", to_token(FailCode::kControlPlaneExchangeFailed)));
         out.log(LogLevel::Error, "session.failed", std::move(fields));
     }
-    // host_report 만 멈춘다. 남은 세션의 타이머는 그대로 돈다 (protocol.md 11장).
+    // host_report 와 승인 창만 멈춘다. 남은 세션의 타이머는 그대로 돈다 (protocol.md 11장). 보고할 수 없으므로 참가
+    // 요청도 지운다.
     reporting_ = false;
     report_due_ = false;
     disarm(out, kHostReportTimer);
+    const std::vector<std::string> names = armed_;
+    for (const std::string& name : names) {
+        if (timer_peer(name, kApprovalTimerPrefix)) {
+            disarm(out, name);
+        }
+    }
+    last_peers_.clear();
+    approved_.clear();
+    rejected_.clear();
+    refused_.clear();
     if (active_pairs() == 0) {
         end_attempt(out, "room_ended");
     }
@@ -607,8 +790,11 @@ void Lobby::end_attempt(Batch& out, std::string_view reason, bool leave_room) {
     room_id_.clear();
     peer_id_ = 0;
     token_.reset();
-    last_peer_count_ = 0;
-    confirm_.clear();
+    last_peers_.clear();
+    approved_.clear();
+    rejected_.clear();
+    refused_.clear();
+    locked_ = false;
     announced_.clear();
     departed_.clear();
     first_seen_.clear();
@@ -877,24 +1063,23 @@ void Lobby::on_host_report(Batch& out, const Reply<HostReport>& reply, const Pen
         return;  // rate_limited 와 일시 오류. 다음 주기에 다시 부른다. departed 는 그대로 둔다 (4.6)
     }
 
-    // 성공이면 그 요청에 실었던 departed 를 뺀다. released 에 없어도 뺀다 (4.6).
+    // 성공이면 그 요청에 실었던 departed 와 reject 를 뺀다. released 에 없어도 뺀다 (4.6).
     departed_.erase(std::remove_if(departed_.begin(), departed_.end(),
                                    [&](std::uint32_t id) { return contains(pending.departed, id); }),
                     departed_.end());
+    rejected_.erase(std::remove_if(rejected_.begin(), rejected_.end(),
+                                   [&](std::uint32_t id) { return contains(pending.reject, id); }),
+                    rejected_.end());
 
     const std::vector<PeerView>& peers = reply.value->peers;
     const Millis t = now();
-    last_peer_count_ = peers.size();
-    confirm_.clear();
+    last_peers_ = peers;
     std::vector<std::uint32_t> still_here;
     std::vector<std::uint32_t> listed;
     for (const PeerView& peer : peers) {
         listed.push_back(peer.peer_id);
         // 호스트 수립 시간의 기점. 처음 보인 때다 (architecture.md 9장 수립 시간).
         first_seen_.try_emplace(peer.peer_id, t);
-        if (!peer.ready) {
-            confirm_.push_back(peer.peer_id);
-        }
         const bool announced = contains(announced_, peer.peer_id);
         if (announced) {
             still_here.push_back(peer.peer_id);
@@ -905,6 +1090,41 @@ void Lobby::on_host_report(Batch& out, const Reply<HostReport>& reply, const Pen
         }
     }
     announced_ = std::move(still_here);
+
+    // 수락은 confirmed 에 나오거나 ready 가 참으로 보일 때까지 남는다. 응답에서 사라진 상대는 수락 목록, 거절한 목록,
+    // 승인 창에서 지운다. 같은 peer_id 는 다시 오지 않는다 (4.6 수락과 거절, 2.2).
+    const auto settled = [&](std::uint32_t id) {
+        const auto it = std::find_if(peers.begin(), peers.end(), [id](const PeerView& p) { return p.peer_id == id; });
+        return it == peers.end() || it->ready || contains(reply.value->confirmed, id);
+    };
+    approved_.erase(std::remove_if(approved_.begin(), approved_.end(), settled), approved_.end());
+    refused_.erase(std::remove_if(refused_.begin(), refused_.end(),
+                                  [&](std::uint32_t id) { return !contains(listed, id); }),
+                   refused_.end());
+    // 응답에 없는 상대는 서버에 이미 없다. 거절을 보고할 것도 없다. 그래서 보고하지 못한 reject 는 늘 응답의 peers 안에
+    // 있고 MAX_PEERS - 1 을 넘지 않는다.
+    rejected_.erase(std::remove_if(rejected_.begin(), rejected_.end(),
+                                   [&](std::uint32_t id) { return !contains(listed, id); }),
+                    rejected_.end());
+    const std::vector<std::string> names = armed_;
+    for (const std::string& name : names) {
+        const auto id = timer_peer(name, kApprovalTimerPrefix);
+        if (id && !contains(listed, *id)) {
+            disarm(out, name);
+        }
+    }
+    // 새 참가 요청. 승인 창은 그 상대가 ready: false 로 처음 보인 때부터 센다 (protocol.md 11장 승인 창).
+    for (const PeerView& peer : peers) {
+        if (is_request(peer) && !armed(approval_timer(peer.peer_id))) {
+            arm(out, approval_timer(peer.peer_id), kApprovalWindowMs);
+            std::vector<LogField> fields;
+            fields.push_back(field("peer_id", std::uint64_t{peer.peer_id}));
+            fields.push_back(field("name", std::string_view(peer.name)));
+            out.log(LogLevel::Info, "admission.request", std::move(fields));
+            out.push(GuideLine{"  " + peer.name + " wants to join. Type approve " + peer.name + " or reject " +
+                               peer.name + "."});
+        }
+    }
 
     // 응답에도 없고 보고할 것도 남지 않은 상대는 잊는다. 같은 peer_id 는 다시 오지 않는다(2.2).
     for (auto it = pairs_.begin(); it != pairs_.end();) {
@@ -925,12 +1145,7 @@ void Lobby::on_host_report(Batch& out, const Reply<HostReport>& reply, const Pen
     if (stage_ != LobbyStage::kSettled) {
         return;  // 방을 세우기 전에는 세션도 명부도 없다 (머리의 경계 표)
     }
-    std::vector<tunnel::RosterPeer> roster;
-    roster.reserve(peers.size());
-    for (const PeerView& peer : peers) {
-        roster.push_back(tunnel::RosterPeer{peer.peer_id, peer.virtual_ip, peer.name});
-    }
-    out.push(SetRosterPeers{std::move(roster)});
+    push_roster(out);
     for (const PeerView& peer : peers) {
         // 8.4 의 9번. 쌍은 그 방에서 한 번만 연다.
         if (is_punch_ready(peer) && pairs_.find(peer.peer_id) == pairs_.end()) {
@@ -1078,9 +1293,18 @@ LobbyActions Lobby::on_timer(std::string_view name) {
         if (reporting_) {
             send_host_report(out);
         }
-    } else if (const auto peer_id = punch_timer_peer(name)) {
+    } else if (const auto peer_id = timer_peer(name, kPunchTimerPrefix)) {
         // 10.2 의 6번. 그 쌍이 그 사이 끝났으면 close_pair 가 이 타이머를 지워 여기 오지 않는다.
         out.push(StartPunch{*peer_id});
+    } else if (const auto request = timer_peer(name, kApprovalTimerPrefix)) {
+        // 승인 창이 지나도록 답이 없으면 호스트가 거절한다 (control_plane.md 4.6). 답했거나 응답에서 사라졌으면 이
+        // 타이머는 이미 지워졌다.
+        const auto it = std::find_if(last_peers_.begin(), last_peers_.end(),
+                                     [&](const PeerView& peer) { return peer.peer_id == *request; });
+        if (it != last_peers_.end() && is_request(*it)) {
+            out.push(GuideLine{"  " + it->name + " was not answered in time and was turned away."});
+            refuse(out, *request, "timeout");
+        }
     }
     return std::move(out).finish();
 }

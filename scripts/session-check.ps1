@@ -62,11 +62,14 @@ $harness = $null
 
 $connected = 'session\.state peer_id=(\d+) from=\S+ to=CONNECTED'
 
-# 플레이어를 그 방에 참가시킨다. 역할 인자 대신 로비 명령을 친다(같은 경로다. architecture.md 3.5).
-function Join-Room($c, [string]$room) {
+# 플레이어를 그 방에 참가시킨다. 역할 인자 대신 로비 명령을 친다(같은 경로다. architecture.md 3.5). hostC 를 주면
+# 그 호스트가 참가 요청을 수락한다. 가짜 호스트는 스스로 수락한다(cp_harness.py 의 fake_report).
+function Join-Room($c, [string]$room, $hostC = $null) {
     $om = Get-Mark $c.out
+    $hm = if ($null -ne $hostC) { Get-Mark $hostC.err } else { 0 }
     Send-Line $c "join $room"
     if ($null -eq (Wait-Match $c.out $om '^ROOM ' 10000)) { throw "$($c.name): no ROOM line after join" }
+    if ($null -ne $hostC -and -not (Approve-Join $hostC $c $hm)) { throw "$($hostC.name): no join request from $($c.name)" }
 }
 
 # 그 클라이언트의 로그에서 CONNECTED 에 닿은 상대 peer_id 를 기다린다. 표시 뒤의 첫 것이다.
@@ -84,7 +87,7 @@ function New-Room([string]$prefix, [int]$players, [string]$exePath = $script:exe
     for ($i = 1; $i -le $players; $i++) {
         $p = Start-Client "$prefix-p$i" @('--name', "${prefix}P$i") $exePath
         $hm = Get-Mark $h.err
-        Join-Room $p $room
+        Join-Room $p $room $h
         $hostId = Wait-Connected $p 0
         if ($null -eq $hostId) { throw "$($p.name): did not reach CONNECTED" }
         $p.peerOfHost = $hostId
@@ -286,7 +289,7 @@ function Scenario-HostStays {
     Check 'host-stays: host_report keeps going after the last player left' (Wait-Count $script:harness.err $hm (Req 'host_report' '-') 1 6500)
     Check 'host-stays: the host did not go to the lobby' ((Get-Count $h.err 0 'attempt\.end ') -eq 0)
     $pm = Get-Mark $p.err
-    Join-Room $p $r.room
+    Join-Room $p $r.room $h
     Check 'host-stays: the same player joins again and connects' ($null -ne (Wait-Connected $p $pm))
 }
 
@@ -428,6 +431,7 @@ function Scenario-HostPunchRecords {
     $om = Get-Mark $h.out
     $em = Get-Mark $h.err
     $fp = Invoke-Admin "fake_player room=$($r.room) name=FakeP mode=silent"
+    if (-not (Approve-Join $h @{ displayName = 'FakeP' } $em)) { throw "$($h.name): no join request from FakeP" }
     Check 'punch-fail: the host prints FAIL HOLE_PUNCH_TIMEOUT FakeP' (Wait-Count $h.out $om '^FAIL HOLE_PUNCH_TIMEOUT FakeP ' 1 30000)
     Check 'punch-fail: the host stays in the room' ((Get-Count $h.err $em 'attempt\.end ') -eq 0)
     Check 'punch-fail: the other pair is still CONNECTED' ((Get-Count $h.err $em "session\.state peer_id=$($real.id) from=\S+ to=(CLOSED|FAILED)") -eq 0)

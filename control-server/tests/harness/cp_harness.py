@@ -1119,7 +1119,10 @@ class Harness:
         return reply
 
     async def fake_report(self, peer: FakePeer, creds: dict) -> None:
-        """control_plane.md 8.4 의 7번 호스트 쪽. 응답의 ready:false 상대를 다음 호출의 confirm 에 넣는다."""
+        """control_plane.md 8.4 의 7번 호스트 쪽. 응답의 ready:false 상대를 다음 호출의 confirm 에 넣는다.
+
+        모든 참가 요청을 바로 수락하는 사람 대신이다(4.6 수락과 거절). 가짜 호스트에 붙는 시험은 수락을 보지 않는다.
+        """
         confirm: list[int] = []
         while True:
             try:

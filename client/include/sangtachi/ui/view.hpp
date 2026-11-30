@@ -61,6 +61,14 @@ enum class Phase : std::uint8_t {
     kEndedByItself,  // 사람이 닫지 않았는데 끝났다. 기동 실패와 같은 대화 상자다 (concurrency.md 7장 GUI 빌드의 종료)
 };
 
+// 참가 요청 한 줄의 칸 (architecture.md 3.5 GUI 의 참가 요청 목록).
+struct RequestSlot {
+    std::uint32_t peer_id = 0;
+    FixedText<protocol::kMaxNameLen> name;
+
+    friend bool operator==(const RequestSlot&, const RequestSlot&) noexcept = default;
+};
+
 // 화면 큐의 항목 하나. 창에 보일 상태 전체다 (concurrency.md 6장).
 struct ScreenState {
     Phase phase = Phase::kLoading;
@@ -73,6 +81,11 @@ struct ScreenState {
     std::uint32_t own_peer_id = 0;     // 자기 줄을 가린다. 0 이면 없다 (control_plane.md 2.2: 0 은 발급하지 않는다)
     std::uint8_t member_count = 0;     // members 의 앞 몇 개가 뜻이 있나
     std::array<tunnel::RosterMember, protocol::kMaxPeers> members{};
+    // 호스트일 때만 뜻이 있다. room_open 은 방이 서버에서 끝나지 않았다는 것이다 (control_plane.md 4.6 오류 표 첫 행).
+    bool room_open = false;
+    bool locked = false;
+    std::uint8_t request_count = 0;  // requests 의 앞 몇 개가 뜻이 있나
+    std::array<RequestSlot, protocol::kMaxPeers - 1> requests{};
     std::uint32_t fail_seq = 0;  // 낸 FAIL 줄의 수. 0 이면 실패 줄이 없다
     control::FailCode fail_code = control::FailCode::kControlPlaneExchangeFailed;
     FixedText<protocol::kMaxNameLen> fail_peer;  // 비면 `-`
@@ -85,6 +98,9 @@ static_assert(std::is_trivially_copyable_v<ScreenState>);
 
 // 명부를 항목의 멤버 칸에 옮긴다. 널이면 비운다. MAX_PEERS 를 넘는 멤버는 싣지 않는다.
 void set_members(ScreenState& state, const tunnel::Roster* roster) noexcept;
+
+// 참가 요청을 항목의 칸에 옮긴다. MAX_PEERS - 1 을 넘는 것은 싣지 않는다.
+void set_requests(ScreenState& state, const std::vector<control::JoinRequest>& requests) noexcept;
 
 // 화면 큐 (concurrency.md 6장). 생산자는 작업 스레드(`[loop]` 와 그 앞뒤의 기동과 정리) 하나, 소비자는 `[gui]` 하나다.
 class ScreenQueue {
@@ -132,9 +148,14 @@ struct Controls {
     bool leave = false;      // 방 나가기
     bool name_edit = false;  // 이름 칸
     bool copy_room = false;  // 방 코드 복사
+    bool requests = false;   // 참가 요청 목록과 그 수락·거절 버튼. 호스트로 방에 있을 때만 보인다
+    bool lock = false;       // 방 잠금 체크 상자. 호스트로 방에 있고 방이 서버에서 끝나지 않았을 때
 };
 
 [[nodiscard]] Controls controls(const ScreenState& state);
+
+// 참가 요청 목록의 이름. 항목의 순서다.
+[[nodiscard]] std::vector<std::string> request_names(const ScreenState& state);
 
 // 자기 가상 IP. 없으면 빈 문자열이다.
 [[nodiscard]] std::string own_virtual_ip_text(const ScreenState& state);
@@ -159,6 +180,10 @@ struct Submit {
 };
 
 [[nodiscard]] Submit host_submit(const ScreenState& state, std::string_view name_field);
+// 참가 요청 줄의 버튼과 잠금 체크 상자가 넣을 줄. 같은 명령으로 [loop] 에 들어간다 (architecture.md 3.5 GUI 표).
+[[nodiscard]] Submit approve_submit(std::string_view name);
+[[nodiscard]] Submit reject_submit(std::string_view name);
+[[nodiscard]] Submit lock_submit(bool lock);
 [[nodiscard]] Submit join_submit(const ScreenState& state, std::string_view name_field,
                                  std::string_view room_field);
 

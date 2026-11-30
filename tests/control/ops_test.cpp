@@ -145,6 +145,7 @@ TEST_CASE("control_ops: envelope classification table", "[control][ops]") {
         {"{\"ok\":false,\"error\":\"room_expired\"}", D, Failure::kRoomExpired, "4.1"},
         {"{\"ok\":false,\"error\":\"room_full\"}", D, Failure::kRoomFull, "4.1"},
         {"{\"ok\":false,\"error\":\"name_taken\"}", D, Failure::kNameTaken, "4.1, 8.3: name_taken is definite"},
+        {"{\"ok\":false,\"error\":\"room_locked\"}", D, Failure::kRoomLocked, "4.1, 8.3: room_locked is definite"},
         {"{\"ok\":false,\"error\":\"unauthorized\"}", D, Failure::kUnauthorized, "4.1"},
         {"{\"ok\":false,\"error\":\"rate_limited\"}", D, Failure::kRateLimited, "8.3: rate_limited is definite"},
         {"{\"ok\":false,\"error\":\"internal\"}", T, Failure::kInternal, "8.3: transient"},
@@ -548,9 +549,15 @@ TEST_CASE("control_ops: request bodies", "[control][ops]") {
           "{\"room_id\":\"ABCDEF\",\"peer_id\":7,\"peer_token\":\"0123456789abcdef0123456789abcdef\"}");
 
     const std::uint32_t departed[] = {5, 6};
-    CHECK(host_report_body(kRoom, 7, token(), departed, {}) ==
+    CHECK(host_report_body(kRoom, 7, token(), departed, {}, {}, false) ==
           "{\"room_id\":\"ABCDEF\",\"peer_id\":7,\"peer_token\":\"0123456789abcdef0123456789abcdef\","
-          "\"departed\":[5,6],\"confirm\":[]}");
+          "\"departed\":[5,6],\"confirm\":[],\"reject\":[],\"lock\":false}");
+    // 4.6: reject 와 lock. lock 은 매 호출에 지금 상태를 싣는다.
+    const std::uint32_t confirm[] = {8};
+    const std::uint32_t reject[] = {9, 10};
+    CHECK(host_report_body(kRoom, 7, token(), {}, confirm, reject, true) ==
+          "{\"room_id\":\"ABCDEF\",\"peer_id\":7,\"peer_token\":\"0123456789abcdef0123456789abcdef\","
+          "\"departed\":[],\"confirm\":[8],\"reject\":[9,10],\"lock\":true}");
 }
 
 TEST_CASE("control_ops: request bodies refuse what the server would reject", "[control][ops]") {
@@ -596,9 +603,10 @@ TEST_CASE("control_ops: request bodies refuse what the server would reject", "[c
     // 4.6: MAX_PEERS - 1 이하.
     const std::uint32_t four[] = {1, 2, 3, 4};
     const std::uint32_t five[] = {1, 2, 3, 4, 5};
-    CHECK(host_report_body(kRoom, 7, token(), four, four).has_value());
-    CHECK_FALSE(host_report_body(kRoom, 7, token(), five, {}).has_value());
-    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, five).has_value());
+    CHECK(host_report_body(kRoom, 7, token(), four, four, four, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), five, {}, {}, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, five, {}, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, {}, five, false).has_value());
 }
 
 TEST_CASE("control_ops: peer_token format", "[control][ops]") {
@@ -655,7 +663,7 @@ TEST_CASE("control_ops: failure tokens are the 4.1 strings", "[control][ops]") {
     // 9장 control.result 의 error 는 4.1 의 코드 문자열 그대로다. 분류한 것을 다시 적으면 같다.
     const std::string_view codes[] = {
         "bad_request", "method_not_allowed", "unknown_op", "length_required", "too_large",
-        "room_not_found", "room_expired", "room_full", "name_taken", "unauthorized", "rate_limited",
+        "room_not_found", "room_expired", "room_full", "name_taken", "room_locked", "unauthorized", "rate_limited",
         "internal", "unavailable",
     };
     for (const auto code : codes) {
@@ -956,6 +964,7 @@ TEST_CASE("control_ops: host_report action table", "[control][ops]") {
         {"{\"ok\":false,\"error\":\"bad_request\"}", A::kStop, "4.6 row 1"},
         {"{\"ok\":false,\"error\":\"room_full\"}", A::kStop, "other definite: rest of 4.1"},
         {"{\"ok\":false,\"error\":\"name_taken\"}", A::kStop, "other definite: rest of 4.1"},
+        {"{\"ok\":false,\"error\":\"room_locked\"}", A::kStop, "other definite: rest of 4.1"},
         {"{\"ok\":false,\"error\":\"method_not_allowed\"}", A::kStop, "other definite: rest of 4.1"},
         {"{\"ok\":false,\"error\":\"unknown_op\"}", A::kStop, "other definite: rest of 4.1"},
         {"{\"ok\":false,\"error\":\"length_required\"}", A::kStop, "other definite: rest of 4.1"},

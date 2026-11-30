@@ -1729,7 +1729,7 @@ validation.
 | `get_peers` polling | 500ms interval. **Player only** | **Successful `register_candidate` response** | Each response | Ready response for that pair |
 | `get_peers` deadline | 60s. Player only. **Counted per pair** | The moment that peer first appears in a response. For the first peer, the successful `register_candidate` response | None | Ready response for that pair |
 | `host_report` period | 5s while a slot is free, 30s when full. Even when full, 5s while a peer with `ready` false or an unreported `departed`, accept, or reject exists (`control_plane.md` 4.6 interval). **Host only**. The values come from `HOST_REPORT_OPEN_S` and `HOST_REPORT_FULL_S` in `control_plane.md` 2.6 | Successful `create_room` response | Each send. When a session ends, or on an accept, reject, or lock change, it sends immediately without waiting for the period (`control_plane.md` 4.6) | Leaving the room, the first row of the 4.6 error table (the room has ended on the server) |
-| Approval window | 45s. **Host only**. Counted per pair. On expiry the host rejects that join (`control_plane.md` 4.6 Accept and Reject) | When that peer first appears in a `host_report` response with `ready: false` | None | The host's accept or reject, the peer disappearing from the response |
+| Approval window | 45s. **Host only**. Counted per pair. On expiry the host rejects that join (`control_plane.md` 4.6 Accept and Reject) | When that peer first appears in a `host_report` response with `ready: false` | None | The host's accept or reject, the peer disappearing from the response, the first row of the 4.6 error table |
 | Punch delay | Value computed in 10.2 Rendezvous | Ready response for that pair | None | Punch starts on expiry |
 | `HELLO` retransmission | 200ms interval | Punch start, **9.5 renegotiation (step 10)**. For renegotiation before the punch start, at the punch start (9.5) | Each send | `CONNECTED` reached, 9.6 failure transition |
 | Punch deadline | 10s | **Actual local punch start** | 9.5 renegotiation. Not reset by renegotiation before the punch start (9.5) | `CONNECTED` reached |
@@ -1747,7 +1747,7 @@ on the spot. For the host there are two `FAIL`s that do not end the attempt.
 
 - The failure of one pair clears only that pair's timers
 - A `host_report` response saying the room has ended on the server (the first row of the
-  `control_plane.md` 4.6 error table) clears only the `host_report` timer if sessions not in a terminal
+  `control_plane.md` 4.6 error table) clears only the `host_report` timer and the approval windows if sessions not in a terminal
   state remain. The timers of the remaining sessions keep running. If there is no such session and it
   goes straight to the lobby, the attempt has ended, so everything is cleared per the rule above. Before the room
   is set up, for example during STUN, that transaction ends too

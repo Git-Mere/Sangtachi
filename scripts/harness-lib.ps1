@@ -188,6 +188,7 @@ function Start-Client([string]$name, [string[]]$clientArgs = @(), [string]$exePa
     # 한 기기의 여러 프로세스다. 가상 어댑터를 만들지 않는다 (architecture.md 3.5 의 --no-adapter).
     if (-not $Adapter -and $clientArgs -notcontains '--no-adapter') { $clientArgs = @('--no-adapter') + $clientArgs }
     $c = Start-Logged $name $exePath (($clientArgs | ForEach-Object { Quote-Arg $_ }) -join ' ') $script:repoRoot
+    $c.displayName = $clientArgs[[array]::IndexOf($clientArgs, '--name') + 1]
     $script:clients += $c
     $m = Wait-Match $c.err 0 'socket\.bind local=0\.0\.0\.0:(\d+)' $(if ($Adapter) { 60000 } else { 10000 })
     if ($null -eq $m) { throw "$($name): no socket.bind line. stderr: $(Read-Log $c.err)" }
@@ -212,6 +213,15 @@ function Start-Room($c) {
         throw "$($c.name): register_candidate did not succeed. stderr tail: $((Get-Since $c.err $errMark))"
     }
     return $m.Groups[1].Value
+}
+
+# 호스트가 그 플레이어의 참가 요청을 보면 approve 를 친다 (control_plane.md 4.6 수락과 거절, architecture.md 3.5 방의
+# 호스트 명령). mark 는 플레이어가 join 을 치기 전 호스트 표준 오류의 표시다. 요청을 보면 참이다.
+function Approve-Join($hostC, $player, [int]$mark, [int]$timeoutMs = 15000) {
+    $name = [regex]::Escape($player.displayName)
+    if ($null -eq (Wait-Match $hostC.err $mark "admission\.request peer_id=\d+ name=$name\r?$" $timeoutMs)) { return $false }
+    Send-Line $hostC "approve $($player.displayName)"
+    return $true
 }
 
 # 지금 닫혀 있는 루프백 TCP 포트 하나. 연결 거부를 만들 때 쓴다.

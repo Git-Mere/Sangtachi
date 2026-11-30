@@ -3,9 +3,11 @@
 #include "sangtachi/platform/session_end.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -46,6 +48,17 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
     members_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     members_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     members_->setSelectionMode(QAbstractItemView::NoSelection);
+    host_box_ = new QGroupBox("Join requests", this);
+    lock_ = new QCheckBox("Lock room (new players cannot join)", host_box_);
+    requests_ = new QTableWidget(0, 3, host_box_);
+    requests_->horizontalHeader()->hide();
+    requests_->verticalHeader()->hide();
+    requests_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    requests_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    requests_->setSelectionMode(QAbstractItemView::NoSelection);
+    auto* host_layout = new QVBoxLayout(host_box_);
+    host_layout->addWidget(lock_);
+    host_layout->addWidget(requests_);
     status_ = new QLabel(this);
     status_->setWordWrap(true);
 
@@ -65,6 +78,7 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
     layout->addLayout(room_row);
     layout->addWidget(virtual_ip_);
     layout->addWidget(members_, 1);
+    layout->addWidget(host_box_);
     layout->addWidget(status_);
 
     connect(host_, &QPushButton::clicked, this,
@@ -75,6 +89,8 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
     connect(leave_, &QPushButton::clicked, this, [this] { submit(Submit{{"leave"}, {}}); });
     connect(copy_, &QPushButton::clicked, this,
             [this] { QApplication::clipboard()->setText(to_qt(state_.room_id.view())); });
+    // clicked 는 사람의 조작에만 온다. render 의 setChecked 는 내지 않는다.
+    connect(lock_, &QCheckBox::clicked, this, [this](bool checked) { submit(lock_submit(checked)); });
 
     // `[loop]` 는 `[gui]` 를 깨우지 않는다. GUI_POLL_MS 마다 화면 큐를 읽는다 (concurrency.md 6장).
     connect(&timer_, &QTimer::timeout, this, [this] { poll(); });
@@ -122,6 +138,25 @@ void MainWindow::render() {
         members_->setItem(i, 0, new QTableWidgetItem(to_qt(row.name)));
         members_->setItem(i, 1, new QTableWidgetItem(to_qt(row.virtual_ip)));
         members_->setItem(i, 2, new QTableWidgetItem(to_qt(row.state)));
+    }
+
+    host_box_->setVisible(c.requests);
+    lock_->setEnabled(c.lock);
+    lock_->setChecked(state_.locked);
+    const std::vector<std::string> names = request_names(state_);
+    if (names != shown_requests_) {
+        shown_requests_ = names;
+        requests_->setRowCount(static_cast<int>(names.size()));
+        for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+            const std::string& name = names[static_cast<std::size_t>(i)];
+            requests_->setItem(i, 0, new QTableWidgetItem(to_qt(name)));
+            auto* approve = new QPushButton("Accept", requests_);
+            auto* reject = new QPushButton("Reject", requests_);
+            connect(approve, &QPushButton::clicked, this, [this, name] { submit(approve_submit(name)); });
+            connect(reject, &QPushButton::clicked, this, [this, name] { submit(reject_submit(name)); });
+            requests_->setCellWidget(i, 1, approve);
+            requests_->setCellWidget(i, 2, reject);
+        }
     }
 
     if (fail_is_new(shown_fail_seq_, state_)) {

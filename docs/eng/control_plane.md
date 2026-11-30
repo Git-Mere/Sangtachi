@@ -917,8 +917,11 @@ peers the person accepted go into `confirm` ([`spec.md`](spec.md) FR-17). The hu
   rule as the immediate call when a session ends above
 - **The host holds the lock state and carries it in the `lock` of every call.** It is false when the room is set up. If a report fails,
   the next call sends the same state again
-- A peer that disappears from the response is removed from the accept list and the approval window. The same `peer_id` does not come
+- A peer that disappears from the response is removed from the accept list, the unreported rejects and the approval window. The
+  server no longer has that peer, so there is nothing to report. The same `peer_id` does not come
   back (2.2)
+- When the room ends on the server (the first row of the error table below), the join requests, the accept list and the approval
+  windows are cleared. Nothing more can be reported
 
 > **Why the host decides, not the server.** The gate through which a participant receives the host's candidates is already `PAIR#`,
 > and only the host's `confirm` writes `PAIR#` (4.5, 5.2). Tying that `confirm` to a human acceptance needs no new state on the

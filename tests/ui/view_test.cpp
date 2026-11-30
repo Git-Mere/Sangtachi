@@ -110,6 +110,55 @@ TEST_CASE("view: controls follow the case table", "[ui][view]") {
     }
 }
 
+// ---------------------------------------------------------------- 참가 요청과 잠금 (architecture.md 3.5 GUI 표)
+
+TEST_CASE("view: host controls follow the case table", "[ui][view]") {
+    // 참가 요청 목록은 호스트로 방에 있을 때만, 잠금 체크 상자는 거기에 방이 서버에서 끝나지 않았을 때만.
+    using sangtachi::control::LobbyRole;
+    struct Case {
+        const char* what;
+        Phase phase;
+        bool in_lobby;
+        LobbyRole role;
+        bool room_open;
+        bool requests;
+        bool lock;
+    };
+    const Case cases[] = {
+        {"host in room", Phase::kReady, false, LobbyRole::kHost, true, true, true},
+        {"host whose room ended", Phase::kReady, false, LobbyRole::kHost, false, true, false},
+        {"player in room", Phase::kReady, false, LobbyRole::kPlayer, false, false, false},
+        {"lobby", Phase::kReady, true, LobbyRole::kNone, false, false, false},
+        {"host closing", Phase::kClosing, false, LobbyRole::kHost, true, false, false},
+    };
+    for (const auto& c : cases) {
+        INFO(c.what);
+        ScreenState s;
+        s.phase = c.phase;
+        s.in_lobby = c.in_lobby;
+        s.role = c.role;
+        s.room_open = c.room_open;
+        const Controls got = controls(s);
+        CHECK(got.requests == c.requests);
+        CHECK(got.lock == c.lock);
+    }
+}
+
+TEST_CASE("view: join requests keep their order and the buttons send the room commands", "[ui][view]") {
+    ScreenState s;
+    set_requests(s, {{21, "Bob"}, {22, "carol_16_chars_x"}});
+    CHECK(request_names(s) == std::vector<std::string>{"Bob", "carol_16_chars_x"});
+    set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}});
+    CHECK(request_names(s).size() == 4);  // MAX_PEERS - 1 을 넘는 것은 싣지 않는다
+    set_requests(s, {});
+    CHECK(request_names(s).empty());
+
+    CHECK(approve_submit("Bob").lines == std::vector<std::string>{"approve Bob"});
+    CHECK(reject_submit("Bob").lines == std::vector<std::string>{"reject Bob"});
+    CHECK(lock_submit(true).lines == std::vector<std::string>{"lock"});
+    CHECK(lock_submit(false).lines == std::vector<std::string>{"unlock"});
+}
+
 // ---------------------------------------------------------------- 멤버 줄
 
 TEST_CASE("view: member rows follow the case table", "[ui][view]") {

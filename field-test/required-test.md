@@ -21,6 +21,10 @@
 시연에서 연결이 실패하거나 끊길 때의 원인 조사는 [`roadmap.md`](../docs/kor/roadmap.md) Phase 8 작업이 갖는다. 소유자의 휴대폰은 Wi-Fi 를 끄고 핫스팟을 켠다. Wi-Fi 가 켜져 있으면
 핫스팟이 학교 망을 거쳐 나간다. 학교 유선 LAN 과 학교 Wi-Fi 의 두 기기는 서로 연결되지 않았고 학교 유선 LAN 에서는 Tailscale 이 막혔다(2026-11-02).
 
+**스트레치 1 방 참가 통제 실측 한 번.** 제어 서버를 배포한 뒤에 한다. Linux 콘솔 호스트(`mere-galaxy`)와 Windows GUI 플레이어로
+방을 만들고, 호스트가 콘솔에서 `approve <이름>` 으로 수락해 Minecraft 접속까지 간다. 그 구간의 DynamoDB 사용량과 스로틀을 본다. 판정은
+[`roadmap.md`](../docs/kor/roadmap.md) "스트레치 1" 검증이다. 빌드는 스트레치 1 클라이언트를 담은 커밋의 GUI 배포물과 Linux Release 콘솔이다.
+
 ## 때가 되면 할 것
 
 | 무엇 | 절차 | 언제 |

@@ -250,6 +250,11 @@ sangtachi::ui::ScreenState screen_state(const sangtachi::control::Lobby& lobby,
         }
     }
     sangtachi::ui::set_members(s, roster);
+    if (lobby.role() == LobbyRole::kHost) {
+        s.room_open = lobby.host_reporting();
+        s.locked = lobby.locked();
+        sangtachi::ui::set_requests(s, lobby.join_requests());
+    }
     s.fail_seq = lobby.fail_count();
     s.fail_code = lobby.last_fail().code;
     s.fail_peer.assign(lobby.last_fail().peer);

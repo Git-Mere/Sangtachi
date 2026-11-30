@@ -53,7 +53,7 @@ if (-not (Test-Path -LiteralPath $py -PathType Leaf)) {
 }
 
 $scenarioNames = @('no-role', 'bad-room-join', 'rejoin', 'name', 'in-room', 'leave-pending', 'host-report-stop',
-    'host-report-rate', 'retry-definite', 'retry-transient', 'retry-after-commit', 'loop-alive', 'stun')
+    'host-report-rate', 'retry-definite', 'retry-transient', 'retry-after-commit', 'loop-alive', 'stun', 'admission')
 # pwsh -File 은 쉼표 목록을 문자열 하나로 넘긴다. 여기서 가른다.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $Only) {
@@ -556,6 +556,72 @@ function Scenario-Stun {
     Stop-Client $c
 }
 
+function Scenario-Admission {
+    # 방 참가 통제 (roadmap.md 스트레치 1 검증의 lobby-check 사례, control_plane.md 4.6 수락과 거절, ADR 0043).
+    $hostC = Start-Client 'ad-host' @('--name', 'adHost')
+    $room = Start-Room $hostC
+    $request = 'admission\.request peer_id=\d+ name='
+
+    # (1) 수락 전에는 플레이어가 호스트 후보를 받지 못한다. 수락하면 받는다.
+    $p = Start-Client 'ad-p1' @('--name', 'adP1')
+    $hm = Get-Mark $hostC.err
+    $pm = Get-Mark $p.err
+    Send-Line $p "join $room"
+    Check 'admission: the host sees the join request' (Wait-Count $hostC.err $hm "${request}adP1" 1 15000)
+    # 호스트의 host_report 한 주기(5초)를 넘겨 기다린다. 그동안 플레이어는 폴링만 한다.
+    Start-Sleep -Milliseconds 6000
+    Check 'admission: before approval the player polls but gets no host candidates' (((Get-Count $p.err $pm 'control\.result op=get_peers ok=true') -ge 5) -and ((Get-Count $p.err $pm 'control\.peers ') -eq 0))
+    Send-Line $hostC 'approve adP1'
+    Check 'admission: after approve the player gets the host candidates' (Wait-Count $p.err $pm 'control\.peers ' 1 10000)
+
+    # (2) 거절한 참가자의 자리는 바로 빈다. 플레이어의 다음 get_peers 는 unauthorized 라 FAIL 이다.
+    $q = Start-Client 'ad-p2' @('--name', 'adP2')
+    $hm = Get-Mark $hostC.err
+    $qo = Get-Mark $q.out
+    Send-Line $q "join $room"
+    Check 'reject: the host sees the join request' (Wait-Count $hostC.err $hm "${request}adP2" 1 15000)
+    $sm = H-Mark
+    Send-Line $hostC 'reject adP2'
+    Check 'reject: the server releases the peer by=reject within 3 s' (Wait-Count $script:harness.err $sm 'peer\.released peer_id=\d+ \S+ by=reject' 1 3000)
+    Check 'reject: the seat is gone from the room' (@((Invoke-Admin "room id=$room").peers | Where-Object { $_.name -ceq 'adP2' }).Count -eq 0)
+    Check 'reject: the player ends with FAIL CONTROL_PLANE_EXCHANGE_FAILED' (Wait-Count $q.out $qo $failCpef 1 5000)
+    Check 'reject: its get_peers was unauthorized' ((H-Count $sm (Req 'get_peers' 'unauthorized')) -ge 1)
+
+    # (3) 잠긴 방의 새 참가는 room_locked 이고 재시도 없이 FAIL 한 줄이다. 풀면 다시 들어온다.
+    $em = Get-Mark $hostC.err
+    $sm = H-Mark
+    Send-Line $hostC 'lock'
+    Check 'lock: the host sends host_report at once' ((Wait-Count $hostC.err $em 'admission\.lock locked=true' 1 3000) -and (Wait-Count $script:harness.err $sm (Req 'host_report' '-') 1 3000))
+    $l = Start-Client 'ad-p3' @('--name', 'adP3')
+    $sm = H-Mark
+    $lo = Get-Mark $l.out
+    $le = Get-Mark $l.err
+    Send-Line $l "join $room"
+    Check 'lock: the join is refused with room_locked' (Wait-Count $script:harness.err $sm (Req 'join_room' 'room_locked') 1 5000)
+    Check 'lock: one FAIL CONTROL_PLANE_EXCHANGE_FAILED line' (Wait-Count $l.out $lo $failCpef 1 5000)
+    Check 'lock: the client logs error=room_locked' (Wait-Count $l.err $le 'control\.result op=join_room ok=false error=room_locked' 1 5000)
+    Start-Sleep -Milliseconds 1500
+    Check 'lock: exactly one join_room (no retry)' ((H-Count $sm (Req 'join_room')) -eq 1)
+    $em = Get-Mark $hostC.err
+    $sm = H-Mark
+    Send-Line $hostC 'unlock'
+    Check 'unlock: the host sends host_report at once' ((Wait-Count $hostC.err $em 'admission\.lock locked=false' 1 3000) -and (Wait-Count $script:harness.err $sm (Req 'host_report' '-') 1 3000))
+
+    # (4) 승인 창 끝 직전에 수락해도 플레이어 마감 안에 붙는다 (ADR 0043 "왜 45초인가").
+    $hm = Get-Mark $hostC.err
+    $lo = Get-Mark $l.out
+    $le = Get-Mark $l.err
+    Send-Line $l "join $room"
+    $seen = Wait-Count $hostC.err $hm "${request}adP3" 1 15000
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Check 'window: the host sees the join request after unlock' $seen
+    Start-Sleep -Milliseconds 43000
+    Send-Line $hostC 'approve adP3'
+    Check 'window: approved near the end of the window, the player gets the host candidates' (Wait-Count $l.err $le 'control\.peers ' 1 15000)
+    Check "window: no timeout reject on the host ($($sw.ElapsedMilliseconds) ms)" ((Get-Count $hostC.err $hm 'admission\.reject ') -eq 0)
+    Check 'window: no FAIL line on the player' ((Get-Count $l.out $lo '^FAIL ') -eq 0)
+}
+
 # ---------------------------------------------------------------- 실행
 
 try {
@@ -571,6 +637,7 @@ try {
             'host-report-stop' = { Scenario-HostReportStop }; 'host-report-rate' = { Scenario-HostReportRate }
             'retry-definite' = { Scenario-RetryDefinite }; 'retry-transient' = { Scenario-RetryTransient }
             'retry-after-commit' = { Scenario-RetryAfterCommit }; 'loop-alive' = { Scenario-LoopAlive }; 'stun' = { Scenario-Stun }
+            'admission' = { Scenario-Admission }
         }
         foreach ($name in $plan.Keys) {
             if ($Only.Count -and $Only -notcontains $name) { continue }

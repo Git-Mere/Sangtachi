@@ -21,6 +21,16 @@ void set_members(ScreenState& state, const tunnel::Roster* roster) noexcept {
     state.member_count = static_cast<std::uint8_t>(count);
 }
 
+void set_requests(ScreenState& state, const std::vector<control::JoinRequest>& requests) noexcept {
+    state.requests = {};
+    const std::size_t count = std::min(requests.size(), state.requests.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        state.requests[i].peer_id = requests[i].peer_id;
+        state.requests[i].name.assign(requests[i].name);
+    }
+    state.request_count = static_cast<std::uint8_t>(count);
+}
+
 bool ScreenQueue::publish(const ScreenState& state) {
     if (!has_last_ || !(state == last_)) {
         last_ = state;
@@ -80,7 +90,19 @@ Controls controls(const ScreenState& state) {
     c.leave = !state.in_lobby;
     c.name_edit = state.in_lobby;
     c.copy_room = !state.room_id.view().empty();
+    const bool host_in_room = !state.in_lobby && state.role == control::LobbyRole::kHost;
+    c.requests = host_in_room;
+    c.lock = host_in_room && state.room_open;
     return c;
+}
+
+std::vector<std::string> request_names(const ScreenState& state) {
+    std::vector<std::string> names;
+    const std::size_t count = std::min<std::size_t>(state.request_count, state.requests.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        names.emplace_back(state.requests[i].name.view());
+    }
+    return names;
 }
 
 std::string own_virtual_ip_text(const ScreenState& state) {
@@ -160,6 +182,18 @@ Submit host_submit(const ScreenState& state, std::string_view name_field) {
         return Submit{{}, reason_text("bad_name")};
     }
     return with_name(state, name_field, "host");
+}
+
+Submit approve_submit(std::string_view name) {
+    return Submit{{"approve " + std::string(name)}, {}};
+}
+
+Submit reject_submit(std::string_view name) {
+    return Submit{{"reject " + std::string(name)}, {}};
+}
+
+Submit lock_submit(bool lock) {
+    return Submit{{lock ? std::string("lock") : std::string("unlock")}, {}};
 }
 
 Submit join_submit(const ScreenState& state, std::string_view name_field, std::string_view room_field) {

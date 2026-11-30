@@ -13,7 +13,10 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
+class QCheckBox;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -41,6 +44,7 @@ private:
     bool closing_ = false;
     std::uint32_t shown_fail_seq_ = 0;
     std::string shown_name_;
+    std::vector<std::string> shown_requests_;  // 참가 요청 목록에 그린 이름
     std::string note_;  // 상태 줄. 마지막 FAIL 줄이나 칸이 틀린 사유
 
     QTimer timer_;
@@ -53,6 +57,9 @@ private:
     QPushButton* copy_ = nullptr;
     QLabel* virtual_ip_ = nullptr;
     QTableWidget* members_ = nullptr;
+    QGroupBox* host_box_ = nullptr;  // 참가 요청 목록과 잠금. 호스트로 방에 있을 때만 보인다
+    QCheckBox* lock_ = nullptr;
+    QTableWidget* requests_ = nullptr;
     QLabel* status_ = nullptr;
 };
 

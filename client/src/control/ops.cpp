@@ -28,7 +28,7 @@ constexpr std::string_view kRoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  
 constexpr std::size_t kRoomLength = 6;
 constexpr std::size_t kHex32 = 32;
 constexpr std::uint32_t kUint32Max = 0xFFFFFFFFu;
-// 4.6 departed·confirm 과 응답의 peers·released·confirmed 의 상한. MAX_PEERS - 1.
+// 4.6 departed·confirm·reject 와 응답의 peers·released·confirmed 의 상한. MAX_PEERS - 1.
 constexpr std::size_t kMaxOthers = protocol::kMaxPeers - 1;
 
 bool is_lower_hex32(std::string_view text) noexcept {
@@ -190,17 +190,20 @@ std::optional<std::string> get_peers_body(std::string_view room_id, std::uint32_
 std::optional<std::string> host_report_body(std::string_view room_id, std::uint32_t peer_id,
                                             const PeerToken& token,
                                             std::span<const std::uint32_t> departed,
-                                            std::span<const std::uint32_t> confirm) {
+                                            std::span<const std::uint32_t> confirm,
+                                            std::span<const std::uint32_t> reject, bool lock) {
     if (!is_room_id_input(room_id)) {
         return std::nullopt;
     }
-    if (departed.size() > kMaxOthers || confirm.size() > kMaxOthers) {
+    if (departed.size() > kMaxOthers || confirm.size() > kMaxOthers || reject.size() > kMaxOthers) {
         return std::nullopt;
     }
-    // 빈 배열도 적는다. 4.6 은 빈 배열과 생략을 같은 뜻으로 받는다.
+    // 빈 배열도 적는다. 4.6 은 빈 배열과 생략을 같은 뜻으로 받는다. lock 은 매 호출에 지금 상태를 싣는다.
     Value body = auth_fields(room_id, peer_id, token);
     body.insert("departed", peer_id_array(departed));
     body.insert("confirm", peer_id_array(confirm));
+    body.insert("reject", peer_id_array(reject));
+    body.insert("lock", Value::boolean(lock));
     return json::serialize(body);
 }
 
@@ -219,6 +222,7 @@ std::string_view to_token(Failure failure) noexcept {
         case Failure::kRoomExpired:      return "room_expired";
         case Failure::kRoomFull:         return "room_full";
         case Failure::kNameTaken:        return "name_taken";
+        case Failure::kRoomLocked:       return "room_locked";
         case Failure::kUnauthorized:     return "unauthorized";
         case Failure::kRateLimited:      return "rate_limited";
         case Failure::kInternal:         return "internal";
@@ -247,6 +251,7 @@ constexpr CodeRow kCodes[] = {
     {"room_expired",       Failure::kRoomExpired},
     {"room_full",          Failure::kRoomFull},
     {"name_taken",         Failure::kNameTaken},
+    {"room_locked",        Failure::kRoomLocked},
     {"unauthorized",       Failure::kUnauthorized},
     {"rate_limited",       Failure::kRateLimited},
     {"internal",           Failure::kInternal},

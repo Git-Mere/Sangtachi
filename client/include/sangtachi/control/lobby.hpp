@@ -97,7 +97,15 @@
 // | client_nonce 를 뽑지 못함 (CSPRNG 실패) | 요청을 보내지 않고 `FAIL CONTROL_PLANE_EXCHANGE_FAILED` 뒤 로비. 예측 가능한 값으로 대신하지 않는다 | control_plane.md 2.4 |
 // | 요청 본문 생성기가 거부함 | 같다. 입력을 먼저 검사하므로 정상 경로에서는 생기지 않는다 | 이 코드 |
 // | 미결 중에 host_report 주기나 register_candidate 재시도 차례가 옴 | 미결 응답 직후에 보낸다. 건너뛰는 것은 get_peers 폴링뿐이다. 재시도 횟수는 실제로 보낸 횟수다. host_report 주기는 그 송신에서 다시 센다 | concurrency.md 8장 |
-// | 호스트의 confirm 대상 | 직전 host_report 응답에서 `ready: false` 인 상대 전부. 양쪽 후보는 서버가 확인한다 | control_plane.md 8.4 의 7번 |
+// | 호스트의 confirm 대상 | 사람이 수락한 상대. 응답의 `confirmed` 에 나오거나 `peers` 에서 `ready` 가 참으로 보이거나 응답에서 사라질 때까지 매 호출에 싣는다. 양쪽 후보는 서버가 확인한다 | control_plane.md 4.6 수락과 거절, 8.4 의 7번 |
+// | 참가 요청 | 마지막 성공 host_report 응답의 `peers` 에서 `ready` 가 거짓이고 수락도 거절도 하지 않은 상대. 처음 보일 때 안내 한 줄과 승인 창 `control.approval.<peer_id>` 를 건다 | control_plane.md 4.6, protocol.md 11장 승인 창 |
+// | 승인 창 만료 | 그 상대가 아직 참가 요청이면 호스트가 거절한다. 안내 한 줄 | 같다 |
+// | 거절 | 보고하지 못한 reject 에 넣고, 응답에서 사라질 때까지 참가 요청으로 보이지 않는다. 보고하지 못한 reject 는 departed 와 같은 규칙이다. 다만 성공 응답에 없는 상대는 서버에 이미 없으므로 뺀다 | control_plane.md 4.6 |
+// | 수락, 거절, 잠금 변경 | host_report 를 바로 보낸다(미결이면 그 응답 직후) | control_plane.md 4.6 |
+// | host_report 간격 | 직전 응답의 `peers` 가 `MAX_PEERS - 1` 보다 적거나, 그 안에 `ready` 가 거짓인 상대가 있거나, 보고하지 못한 departed·reject 나 수락한 상대가 있으면 5초. 아니면 30초 | control_plane.md 4.6 간격 |
+// | 명부의 멤버 | 응답의 `peers` 가운데 `ready` 가 참이거나 수락한 상대 | protocol.md 5.7 |
+// | 방의 호스트 명령의 이름 | 마지막 성공 host_report 응답의 `peers` 에서 대소문자를 무시하고 찾는다 | architecture.md 3.5 방의 호스트 명령 |
+// | 방의 호스트 명령의 판정 순서 | 호스트로 방에 있지 않음(`not_host`), 남은 낱말(`extra_argument`). approve 와 reject 는 이어서 이름 없음(`missing_name`), 그 이름의 참가 요청 없음(`no_request`). lock 과 unlock 은 방이 서버에서 열려 있지 않음(`room_closed`). 이미 그 상태인 lock, unlock 은 WARN 없이 안내 한 줄만 낸다 | architecture.md 3.5. 순서는 이 코드가 정했다 |
 // | 플레이어의 get_peers 성공 응답에 상대가 정확히 하나가 아님 | 4.5 응답 표 위반이라 형이 틀린 성공이고 전송 오류다(3.5 의 7번). `control.result error=transport` 를 내고 다음 폴링이 재시도다. 마감에 닿으면 폴링 마감 초과로 CPEF | control_plane.md 3.5, 4.5, 8.3 |
 // | 요청 큐가 가득 차 버린 요청 | 시도를 `CONTROL_PLANE_EXCHANGE_FAILED` 로 끝낸다. 방을 세운 호스트의 host_report 면 4.6 첫 행처럼 다룬다(아래 "방이 서버에서 끝남") | concurrency.md 8장 |
 // | 응답의 op 가 미결 요청과 다름 | 통합 결함이다. 그 응답을 미결 요청의 것으로 소비하고 시도를 `CONTROL_PLANE_EXCHANGE_FAILED` 로 끝낸다 | 이 코드 |
@@ -110,7 +118,7 @@
 // | 쌍의 세션이 끝남 (호스트) | `FAILED` 면 `FAIL <코드> <그 상대 이름>`. 그 쌍의 펀치 지연 타이머를 지운다. 보고하지 못한 departed 에 넣고 host_report 를 바로 보낸다(미결이면 그 응답 직후). 방에 남는다 | control_plane.md 4.6, concurrency.md 7장 로비, protocol.md 11장 "쌍 하나의 실패는 그 쌍의 타이머만" |
 // | 쌍의 세션이 끝남 (플레이어) | `FAILED` 면 `FAIL <코드> <호스트 이름>` 뒤 `reason=failed`, `CLOSED` 면 `FAIL` 없이 `reason=closed` | concurrency.md 7장 로비 |
 // | 보고하지 못한 departed | 쌍이 끝날 때 넣는다. 모든 host_report 가 전부 싣는다. 성공 응답이면 그 요청에 실었던 것을 뺀다. 실패면 그대로 둔다 | control_plane.md 4.6 |
-// | 방이 서버에서 끝남 (방을 세운 호스트) | `FAIL CONTROL_PLANE_EXCHANGE_FAILED -` 한 번, host_report 를 멈추고 그 타이머만 지운다. 활성 세션이 없으면 바로 `reason=room_ended`, 있으면 마지막 세션이 끝날 때 | control_plane.md 4.6 오류 표 첫 행, protocol.md 11장 |
+// | 방이 서버에서 끝남 (방을 세운 호스트) | `FAIL CONTROL_PLANE_EXCHANGE_FAILED -` 한 번, host_report 를 멈추고 그 타이머와 승인 창을 지운다. 참가 요청도 지운다. 활성 세션이 없으면 바로 `reason=room_ended`, 있으면 마지막 세션이 끝날 때 | control_plane.md 4.6 오류 표 첫 행, protocol.md 11장 |
 // | `OpenSession` 실패 (난수원 실패, 라우팅 칸으로 갈 수 없는 가상 IP) | `FAIL CONTROL_PLANE_EXCHANGE_FAILED -` 와 `session.failed`, 그 쌍의 수립 줄 `CONTROL_PLANE_EXCHANGE_FAILED`. 그 뒤는 쌍의 세션이 `FAILED` 로 끝난 것과 같다 | protocol.md 9.6 의 `CONTROL_PLANE_EXCHANGE_FAILED` 행. `<상대>` 는 그 코드라 `-` 다 (architecture.md 3.5) |
 // | 방을 세우기 전에 끝난 호스트 시도와 세션 전에 끝난 플레이어 시도의 `leave` | 수립 줄 `ABORTED` | architecture.md 9장 결과 값 |
 // | 종료 이벤트 (`on_shutdown`) | 위와 같은 수립 줄 `ABORTED` 만 내고 시도를 끝낸다. 요청도 `LeaveRoom` 도 내지 않는다. 세션의 줄은 [loop] 의 `Tunnel::close_all` 뒤 전이가 쓴다 | concurrency.md 7장 종료 2·3번 |
@@ -132,6 +140,10 @@
 // | `attempt.start` | INFO | role | host 나 join 을 받았다 |
 // | `lobby.name` | INFO | name | name 명령을 받아 이름을 바꿨다. 이름은 비밀이 아니다 (control_plane.md 2.7) |
 // | `attempt.end` | INFO | reason (`leave`, `failed`, `closed`, `room_ended`, `shutdown`) | 로비로 간다 |
+// | `admission.request` | INFO | peer_id, name | 참가 요청이 처음 보였다 |
+// | `admission.approve` | INFO | peer_id | 사람이 수락했다 |
+// | `admission.reject` | INFO | peer_id, by (`host`, `timeout`) | 사람이 거절했거나 승인 창이 지났다 |
+// | `admission.lock` | INFO | locked (`true`, `false`) | 잠금 상태를 바꿨다 |
 // | `control.reply_mismatch`, `control.unexpected_reply` | WARN | op | 통합 결함 |
 
 #include "sangtachi/args.hpp"
@@ -170,6 +182,8 @@ inline constexpr std::string_view kDeadlineTimer = "control.deadline";
 inline constexpr std::string_view kHostReportTimer = "control.host_report";
 // 쌍마다 하나인 펀치 지연 (protocol.md 11장). 뒤에 상대 peer_id 의 10진 값이 붙는다.
 inline constexpr std::string_view kPunchTimerPrefix = "control.punch.";
+// 참가 요청마다 하나인 승인 창 (protocol.md 11장). 뒤에 상대 peer_id 의 10진 값이 붙는다.
+inline constexpr std::string_view kApprovalTimerPrefix = "control.approval.";
 
 // ---------------------------------------------------------------- 표준 출력 줄 (architecture.md 3.5)
 
@@ -204,15 +218,20 @@ enum class LobbyCommandKind : std::uint8_t {
     kLeave,
     kName,
     kHelp,
+    kApprove,
+    kReject,
+    kLock,
+    kUnlock,
 };
 
 struct LobbyCommand {
     LobbyCommandKind kind = LobbyCommandKind::kHost;
-    std::string argument;  // join 의 방 코드, name 의 이름. 친 그대로. 없으면 빈 문자열
+    std::string argument;  // join 의 방 코드, name·approve·reject 의 이름. 친 그대로. 없으면 빈 문자열
     bool extra = false;    // 받을 인자 뒤에 낱말이 더 있었다
 };
 
-// 콘솔 줄 하나. 첫 낱말이 정확히 `host`, `join`, `leave`, `name`, `help` 일 때만 값이 있다. 그 밖은 nullopt 이고
+// 콘솔 줄 하나. 첫 낱말이 정확히 `host`, `join`, `leave`, `name`, `help`, `approve`, `reject`, `lock`, `unlock` 일 때만
+// 값이 있다. 그 밖은 nullopt 이고
 // 다른 콘솔 명령(quit, counters, send)의 몫이다. 낱말은 ASCII 공백과 탭으로 가른다.
 // 인자의 형식은 여기서 보지 않는다. Lobby::on_command 가 보고 WARN 을 낸다.
 [[nodiscard]] std::optional<LobbyCommand> parse_lobby_command(std::string_view line);
@@ -377,6 +396,12 @@ struct SessionEvent {
 // 기록 줄의 `role` 값 (architecture.md 9장 줄 형식).
 [[nodiscard]] std::string_view to_token(LobbyRole role) noexcept;
 
+// 참가 요청 하나 (control_plane.md 4.6 수락과 거절). 호스트 화면이 명부와 따로 보인다 (architecture.md 3.5 멤버 목록).
+struct JoinRequest {
+    std::uint32_t peer_id = 0;
+    std::string name;
+};
+
 // 마지막으로 낸 FAIL 줄의 코드와 <상대>. 줄은 fail_line(code, peer) 와 같다.
 struct LastFail {
     FailCode code = FailCode::kControlPlaneExchangeFailed;
@@ -417,7 +442,8 @@ public:
     // 종료 이벤트 (concurrency.md 7장 종료). 위 경계 표의 마지막 행.
     [[nodiscard]] LobbyActions on_shutdown();
 
-    // 위 네 상수와 `control.punch.<10진수>` 만 참이다. 그 밖의 접두 일치를 쓰지 않는다 (허용 목록).
+    // 위 네 상수와 `control.punch.<10진수>`, `control.approval.<10진수>` 만 참이다. 그 밖의 접두 일치를 쓰지 않는다
+    // (허용 목록).
     [[nodiscard]] static bool owns_timer(std::string_view name) noexcept;
 
     [[nodiscard]] LobbyStage stage() const noexcept { return stage_; }
@@ -430,6 +456,10 @@ public:
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
     // 보고하지 못한 departed (control_plane.md 4.6).
     [[nodiscard]] const std::vector<std::uint32_t>& departed() const noexcept { return departed_; }
+    // 지금의 참가 요청. 마지막 성공 host_report 응답의 순서다. 호스트가 아니면 비었다.
+    [[nodiscard]] std::vector<JoinRequest> join_requests() const;
+    // 방의 잠금 상태. 다음 host_report 의 lock 이다 (control_plane.md 4.6).
+    [[nodiscard]] bool locked() const noexcept { return locked_; }
     // 활성 세션이 있는 쌍의 수.
     [[nodiscard]] std::size_t active_pairs() const noexcept;
     // 이 참가에서 받은 방 코드, 자신의 peer_id, 자신의 가상 IP (create_room, join_room 의 성공 응답). 받기 전과
@@ -450,6 +480,7 @@ private:
         http::Op op = http::Op::kCreateRoom;
         bool orphaned = false;  // 그 시도가 끝났다. 응답을 버린다
         std::vector<std::uint32_t> departed;  // host_report 이면 그 요청에 실은 departed
+        std::vector<std::uint32_t> reject;    // host_report 이면 그 요청에 실은 reject
     };
 
     struct Pair {
@@ -469,13 +500,23 @@ private:
 
     void start_attempt(Batch& out, LobbyRole role, std::string_view room);
     void on_name(Batch& out, const LobbyCommand& command);
+    // 방의 호스트 명령 (architecture.md 3.5). approve, reject, lock, unlock.
+    void on_host_command(Batch& out, const LobbyCommand& command);
+    // 거절을 보고할 목록에 넣고 바로 보고한다. by 는 admission.reject 의 값이다.
+    void refuse(Batch& out, std::uint32_t peer_id, std::string_view by);
+    [[nodiscard]] bool is_request(const PeerView& peer) const noexcept;
+    // 마지막 응답의 peers 로 명부를 낸다 (protocol.md 5.7).
+    void push_roster(Batch& out) const;
+    // 간격의 규칙 (control_plane.md 4.6 간격).
+    [[nodiscard]] Millis report_interval() const noexcept;
     // console.rejected 한 줄과 같은 사유의 안내 한 줄.
     void reject(Batch& out, std::string_view reason, LobbyCommandKind kind);
     // 로비 안내 (architecture.md 3.5 로비 안내). 로비에 들어올 때와 help 에 낸다.
     void show_lobby_guide(Batch& out) const;
     // 방 안내. 방에 있을 때의 help 에 낸다.
     void show_room_guide(Batch& out) const;
-    void submit(Batch& out, http::Op op, std::string body, std::vector<std::uint32_t> departed = {});
+    void submit(Batch& out, http::Op op, std::string body, std::vector<std::uint32_t> departed = {},
+                std::vector<std::uint32_t> reject = {});
     void send_or_defer_request(Batch& out);
     void send_host_report(Batch& out);
     void run_due(Batch& out);
@@ -529,10 +570,15 @@ private:
     bool reporting_ = false;
     bool report_due_ = false;
     bool room_ended_ = false;
-    std::size_t last_peer_count_ = 0;
-    std::vector<std::uint32_t> confirm_;
+    std::vector<PeerView> last_peers_;      // 마지막 성공 host_report 응답의 peers
     std::vector<std::uint32_t> announced_;  // control.peers 를 이미 낸 상대
     std::vector<std::uint32_t> departed_;   // 보고하지 못한 departed. MAX_PEERS - 1 이하
+
+    // 방 참가 통제 (control_plane.md 4.6 수락과 거절). 셋 다 MAX_PEERS - 1 이하다. 응답의 peers 가 그보다 길 수 없다.
+    std::vector<std::uint32_t> approved_;  // 수락했고 아직 confirmed 나 ready 를 보지 못한 상대. 매 confirm 에 싣는다
+    std::vector<std::uint32_t> rejected_;  // 보고하지 못한 reject
+    std::vector<std::uint32_t> refused_;   // 거절한 상대. 응답에서 사라질 때까지 참가 요청이 아니다
+    bool locked_ = false;
     std::map<std::uint32_t, Millis> first_seen_;  // 호스트 수립 시간의 기점
 
     std::optional<StunView> stun_view_;

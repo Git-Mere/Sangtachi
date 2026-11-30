@@ -369,6 +369,9 @@ using NonceSource = std::function<std::optional<ClientNonce>()>;
 // 단조 시계 밀리초. 수립 시간의 기점만 쓴다. 제품 경로는 platform::monotonic_ms 다.
 using LobbyClock = std::function<Millis()>;
 
+// 일시 오류 재시도까지의 밀리초 (control_plane.md 8.3). 제품 경로는 random_retry_ms 다.
+using RetryDelay = std::function<std::uint64_t()>;
+
 // 로컬 후보 수집 한 번의 결과.
 struct CollectedCandidates {
     std::vector<Candidate> registration;  // register_candidate 에 싣는 등록 목록
@@ -412,8 +415,9 @@ class Lobby {
 public:
     // name 은 처음 표시 이름이다 (architecture.md 3.5 --name). 다음 host 와 join 이 이것을 싣는다.
     // clock 이 비면 수립 시간의 기점이 0 이다. collect 가 비면 반사 후보만 등록한다(위 경계 표).
+    // retry_delay 가 비면 재시도 간격이 상한 kRetryIntervalMs 다.
     Lobby(NonceSource nonce, std::string name, LobbyClock clock = {},
-          CandidateCollector collect = {});
+          CandidateCollector collect = {}, RetryDelay retry_delay = {});
 
     // 역할 없이 기동했을 때 로비 안내를 낸다. 역할을 줬으면 부르지 않는다. 바로 시도가 시작되기 때문이다.
     [[nodiscard]] LobbyActions on_start();
@@ -546,6 +550,7 @@ private:
     NonceSource nonce_;
     LobbyClock clock_;
     CandidateCollector collect_;
+    RetryDelay retry_delay_;
 
     // 표시 이름. 시도와 따로 산다. 시도가 끝나도 지우지 않는다. name 명령만 바꾼다.
     std::string name_;

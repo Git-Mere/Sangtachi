@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from controlplane.ops import PARTICIPANT_POOL
 from harness import cp_harness as H
 
 HARNESS = Path(H.__file__).resolve()
@@ -568,7 +569,7 @@ def test_injections_reach_the_real_server(running):
     assert (status, err["error"]) == (403, "unauthorized")
     status, joined = h.post("join_room", {"room_id": body["room_id"], "client_nonce": secrets.token_hex(16),
                                           "name": "Joiner"})
-    assert status == 200 and joined["virtual_ip"] == "10.100.0.2"
+    assert status == 200 and joined["virtual_ip"] in PARTICIPANT_POOL   # 빈 주소 가운데 무작위 (2.5)
     # 관리 명령 room 의 peers 는 등록한 그대로의 name 을 싣는다. lobby-check 의 장면 name 이 읽는다.
     names = {p["peer_id"]: p["name"] for p in h.admin(f"room id={body['room_id']}")["peers"]}
     assert names == {body["peer_id"]: "Host", joined["peer_id"]: "Joiner"}
@@ -1226,7 +1227,7 @@ def test_fake_peers_join_through_the_real_server_and_answer_hellos(running):
     h.wait(rf"HARNESS fake\.started role=host mode=ack_only name=FakeHost peer_id={host['peer_id']} "
            rf"virtual_ip=10\.100\.0\.1 port={host['port']}")
     player = h.admin(f"fake_player room={host['room']} name=FakePlayer mode=silent")
-    assert player["ok"] and player["virtual_ip"] == "10.100.0.2"
+    assert player["ok"] and player["virtual_ip"] in PARTICIPANT_POOL   # 빈 주소 가운데 무작위 (2.5)
     room = h.admin(f"room id={host['room']}")
     assert sorted(p["candidates"] for p in room["peers"]) == [1, 1]
     # 가짜 호스트가 다음 host_report 에서 ready:false 인 플레이어를 보고, 그다음 호출에서 confirm 한다.
@@ -1238,7 +1239,7 @@ def test_fake_peers_join_through_the_real_server_and_answer_hellos(running):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("0.0.0.0", 0))
         s.settimeout(5)
-        s.sendto(_hello(peer_id=player["peer_id"], nonce=b"Q" * 16, vip="10.100.0.2"), (host["ip"], host["port"]))
+        s.sendto(_hello(peer_id=player["peer_id"], nonce=b"Q" * 16, vip=player["virtual_ip"]), (host["ip"], host["port"]))
         data, src = s.recvfrom(2048)
     hdr, why = H.decode_packet(data)
     assert why == "" and hdr["type"] == H.HELLO_ACK and hdr["peer_id"] == host["peer_id"]

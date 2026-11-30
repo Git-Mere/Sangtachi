@@ -193,8 +193,8 @@ with `CONTROL_PLANE_EXCHANGE_FAILED`. It does not substitute a fixed value or a 
 | Range | `10.100.0.0/24` ([`spec.md`](spec.md) FR-4) |
 | Host (room creator) | `10.100.0.1`. Fixed at room creation |
 | Participant pool | From `10.100.0.2` to `10.100.0.(MAX_PEERS)`. `MAX_PEERS` is 5, so the pool is the four addresses `10.100.0.2` through `10.100.0.5` |
-| Assignment order | Walk the pool from the lowest address and claim the `VIP#<ip>` item with a conditional write (6.3). On failure, move to the next address. When the pool is exhausted, `room_full` |
-| Attempt cap | The pool size. One pass over the pool and it ends. It does not loop forever |
+| Assignment order | Read the room once with `Query(pk)`, then pick at random one of the free addresses (the pool minus the `VIP#` items in that result) and claim its `VIP#<ip>` item with a conditional write (6.3). If it was claimed meanwhile and the write fails, drop that address and pick again at random. With no free address, `room_full` ([ADR 0045](decisions/0045-larger-rooms-join-criterion-change-and-join-contention.md)) |
+| Attempt cap | The pool size. Each failed address is dropped, so it does not loop forever |
 | Reclaim | Three ways. When the host reports that peer's departure or rejects its join with 4.6 `host_report`, the `PEER#` and `VIP#` items are deleted together. A participant that never registered a candidate and whose `JOIN_REGISTER_GRACE_S` has passed is deleted by the server while it processes the same request (4.6). When the room expires, the remaining items are deleted by TTL (6.5) |
 
 **A reclaimed address is used by the next `join_room` new join right away.** No slot is held open
@@ -1351,7 +1351,7 @@ the `host_report` renewal (table below).
 | Operation | Write | Condition |
 |------|------|------|
 | `create_room` | Transaction: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<host name key>` put, `NONCE#` put | **All five puts carry `attribute_not_exists(pk)`.** A `ROOM` failure is a `room_id` collision → redraw (2.1). A `NONCE#` failure means the same nonce arrived concurrently, so read again and return that result. `PEER#`, `VIP#`, and `NAME#` cannot exist without `ROOM`, so a failure there means the store deleted only part of an earlier room's items. That is `internal` and there is no redraw |
-| `join_room` new join | Per pool address, a transaction: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<name key>` put, `PEER#<peer_id>` put, `NONCE#` put | `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)` on `ROOM`. This blocks the race where the room expires, is deleted, or is locked between the prior read and the write. `attribute_not_exists(pk)` on `VIP#`, `NAME#`, `PEER#`, and `NONCE#` each. Failure handling is in the cancellation reason table below |
+| `join_room` new join | Per chosen address, a transaction: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<name key>` put, `PEER#<peer_id>` put, `NONCE#` put | `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)` on `ROOM`. This blocks the race where the room expires, is deleted, or is locked between the prior read and the write. `attribute_not_exists(pk)` on `VIP#`, `NAME#`, `PEER#`, and `NONCE#` each. Failure handling is in the cancellation reason table below |
 | `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. Failure is `unauthorized`. It is the case where that peer was reclaimed after the token check (4.6 server reclaim) |
 | `host_report` reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, delete the `PAIR#` items that peer is part of, `NONCE#<that peer's client_nonce>` delete | **`attribute_exists(pk)` on `PEER#` only.** If that condition fails, the target was already gone and is not put into `released` (4.6). The rest are unconditional deletes. A peer that left before confirmation has no `PAIR#` at all, and conditioning on it would cancel the whole reclaim. If `client_nonce` cannot be read, everything except `NONCE#` is deleted |
 | `host_report` reject | Per target, a transaction: `PAIR#<lo>-<hi>` **ConditionCheck**, and the same four deletes as the reclaim above (`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | The ConditionCheck is `attribute_not_exists(pk)`. **`PEER#` carries `attribute_exists(pk)`.** If either condition fails, nothing is deleted and it is not put into `released`. It is not an error (4.6). There is no `PAIR#`, so it is not deleted. If `client_nonce` cannot be read, only `NONCE#` is left out as in the reclaim above |
@@ -1374,7 +1374,7 @@ decision order is not by position but by the table below.
 | 1 | `NONCE#` | **Whatever the other reasons are,** a request with the same nonce was established first. Read `NONCE#` again, `Query` the room by its `room_id` and `peer_id`, and return the same response. If that room has expired, `room_expired` (4.2). Do not go to `room_full` or to a redraw. If the re-read `room_id` differs from the request's room, it is `bad_request`. The nonce was reused for a different room, and the answer has to match what the prior-read path gives for the same input |
 | 2 | `ROOM` ConditionCheck (`join_room`) | Read the room again. If absent, `room_not_found`; if expired, `room_expired`; if locked, `room_locked`. If neither expired nor locked, the lock was removed in the meantime and it is `internal`. The client retries with the same `client_nonce` (8.3). Do not move to the next address |
 | 3 | `NAME#` (`join_room`) | `name_taken`. Do not move to the next address (4.3) |
-| 4 | `VIP#` | Next address. When the pool is exhausted, `room_full` |
+| 4 | `VIP#` | Drop that address and pick again among the remaining free addresses (2.5). With no free address left, `room_full` |
 | 5 | `PEER#` | Redraw `peer_id`. The cap is `MAX_PEER_ID_ATTEMPTS` |
 | 6 | `ROOM` put (`create_room`) | Redraw `room_id`. The cap is `MAX_ROOM_ID_ATTEMPTS` |
 | - | A reason that is not a condition failure (`TransactionConflict`, throttling) | `internal`. The client retries by the rules of 8.3 Error Classification and Retry |
@@ -1423,7 +1423,7 @@ the attempt cap.
 | Operation | Reads |
 |------|------|
 | `create_room` | `NONCE#` GetItem (idempotency). If present, `Query` by that `room_id` and assemble the same response |
-| `join_room` new join | `NONCE#` GetItem → if present, the stored `room_id` has to equal the request's (otherwise `bad_request`; the nonce was reused for a different room) → if absent, `ROOM` GetItem (existence, expiry, and lock) → transaction |
+| `join_room` new join | `NONCE#` GetItem → if present, the stored `room_id` has to equal the request's (otherwise `bad_request`; the nonce was reused for a different room) → if absent, `Query(pk)` for `ROOM` (existence, expiry, and lock) and the claimed `VIP#` items → transaction |
 | `register_candidate` | `Query(pk)` for `ROOM` and all `PEER#` (expiry and token check) → `PEER#` update |
 | `get_peers` | One `Query(pk)`. `ROOM` and all `PEER#` and `PAIR#` come back. The token check is also done on that result |
 | `host_report` | `Query(pk)` for the expiry and caller decision → reclaim, confirmation, and renewal writes → **re-read with `Query(pk)`** to assemble the response (4.6). Why there are two reads is in that section |
@@ -2027,7 +2027,7 @@ The result `[control]` returns to `[loop]` is one of three.
 
 **The one that decides on a retry is `[loop]`.** `[control]` only sends one request and puts the
 result in the response queue ([`concurrency.md`](concurrency.md) chapter 8 The `[control]` Thread).
-The retry count and the 1-second interval timer are held by `[loop]` next to the session state,
+The retry count and the interval timer are held by `[loop]` next to the session state,
 and on a retry it puts the same request back into the request queue. That is how `[control]` keeps
 that section's rule of "the only state is the resolved server address".
 
@@ -2035,10 +2035,12 @@ that section's rule of "the only state is the resolved server address".
 
 | Operation | On transient error |
 |------|--------------|
-| `create_room`, `join_room` new join | **With the same `client_nonce`,** at 1-second intervals, **3 times in total including the first attempt**. Beyond that, `CONTROL_PLANE_EXCHANGE_FAILED` |
-| `register_candidate` | At 1-second intervals, 3 times in total including the first attempt. Replace semantics (4.4) make retry safe |
+| `create_room`, `join_room` new join | **With the same `client_nonce`,** with the retry interval between attempts, **3 times in total including the first attempt**. Beyond that, `CONTROL_PLANE_EXCHANGE_FAILED` |
+| `register_candidate` | With the retry interval between attempts, 3 times in total including the first attempt. Replace semantics (4.4) make retry safe |
 | `get_peers` | **No separate retry rule.** The next poll is the retry. The polling interval and deadline are in [`protocol.md`](protocol.md) section 11 Timers |
 | `host_report` | **No separate retry rule.** The next cycle is the retry. It is idempotent (4.6), so the unreported `departed` is carried again and sent (4.6). Even if transient errors continue and the lease lapses, the tunnel is kept (5.1). Definite errors also follow the error table of 4.6, not the general rule below |
+
+**The retry interval is a random value from 0.5 to 1 second.** It is drawn anew for every retry. Joins into the same room that collided do not crowd in together again on the next attempt. The upper bound is 1 second, so the upper-bound calculations that assume a 1-second interval still hold ([ADR 0045](decisions/0045-larger-rooms-join-criterion-change-and-join-contention.md)).
 
 A definite error is not retried and is immediately `CONTROL_PLANE_EXCHANGE_FAILED`.
 **`rate_limited` is a definite error too.** A person restarts it. Only `host_report` is the

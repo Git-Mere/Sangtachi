@@ -433,6 +433,7 @@ int run_client(const sangtachi::Args& args, sangtachi::Counters& counters,
     deps.host_header = std::move(*host_header);
     deps.stun_servers = std::move(stun_servers);
     deps.nonce = [] { return sangtachi::control::generate_client_nonce(); };
+    deps.retry_delay = [] { return sangtachi::control::random_retry_ms(); };
     // 처음 표시 이름 (architecture.md 3.5). --name 이거나 run_process 가 만든 기본 이름이다.
     deps.name = *args.name;
     deps.submit = [&control](sangtachi::control::ControlRequest request) {

@@ -409,12 +409,12 @@ def test_admission(env, case, monkeypatch):
 
         def get_room(rid_):
             calls.append(rid_)
-            if len(calls) == 2:   # 취소 사유 2번의 다시 읽기 직전
+            if len(calls) == 1:   # 취소 사유 2번의 다시 읽기 직전. 사전 읽기는 Query 다 (2.5)
                 env.report(host, lock=False)
             return real(rid_)
         monkeypatch.setattr(env.store, "get_room", get_room)
         assert code_of(lambda: env.join(host)) == "internal"
-        assert len(calls) == 2 and len(env.labels("join_room")) == 1
+        assert len(calls) == 1 and len(env.labels("join_room")) == 1
     elif rid == "reject-frees-seat":
         nonce = env.nonce()
         player = env.join(host, nonce, name="Mallory")

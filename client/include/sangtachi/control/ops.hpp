@@ -122,6 +122,12 @@ private:
 // 대신하지 않는다. 한 참가에 한 값이고 재시도마다 바꾸지 않는다 (2.4). 그 수명은 부르는 쪽이 갖는다.
 [[nodiscard]] std::optional<ClientNonce> generate_client_nonce();
 
+// 8.3 일시 오류 재시도 간격. kRetryIntervalMinMs 이상 kRetryIntervalMs 이하의 밀리초다.
+// random_retry_ms 는 CSPRNG 두 바이트를 retry_ms_from 에 넣는다. 뽑지 못하면 상한이다. 간격은 비밀이 아니라
+// 실패를 시도의 실패로 만들 이유가 없다.
+[[nodiscard]] std::uint64_t retry_ms_from(std::uint16_t random) noexcept;
+[[nodiscard]] std::uint64_t random_retry_ms();
+
 // 4.4 후보 원소의 kind.
 enum class CandidateKind : std::uint8_t {
     kLocal,

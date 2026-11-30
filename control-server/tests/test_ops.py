@@ -28,6 +28,7 @@ from controlplane.constants import (
     ROOM_LEASE_S,
 )
 from controlplane.errors import OpError
+from controlplane import ops as ops_module
 from controlplane.ops import Service
 
 # 시각은 실제 벽시계 근처여야 한다. DynamoDB local 은 TTL 삭제를 실제로 돌린다 (test_store.py 와 같다).
@@ -60,7 +61,8 @@ class Clock:
 
 
 def make_service(st, clk):
-    return Service(st, now_ms=lambda: clk.now, mono_ns=lambda: clk.mono, boot_id=lambda: clk.boot)
+    return Service(st, now_ms=lambda: clk.now, mono_ns=lambda: clk.mono, boot_id=lambda: clk.boot,
+                   pick=lambda free: free[0])  # 시험은 가장 낮은 빈 주소를 고른다. 무작위 고르기는 따로 본다
 
 
 def code_of(call):
@@ -674,13 +676,13 @@ def test_cancel_actions(env, case, monkeypatch):
         env.join(host)
         env.writes.clear()
         assert env.join(host)["virtual_ip"] == POOL[1]
-        assert env.labels("join_room") == [f"VIP#{POOL[0]}", f"VIP#{POOL[1]}"]
+        assert env.labels("join_room") == [f"VIP#{POOL[1]}"]   # 사전 읽기가 본 선점 주소는 시도하지 않는다 (2.5)
     elif rid == "vip-pool-end":
         for _ in POOL:
             env.join(host)
         env.writes.clear()
         assert code_of(lambda: env.join(host)) == "room_full"
-        assert env.labels("join_room") == [f"VIP#{ip}" for ip in POOL]
+        assert env.labels("join_room") == []   # 빈 주소가 없으면 쓰지 않는다 (2.5)
     elif rid == "peer-redraw":
         monkeypatch.setattr(ids, "new_peer_id", draws([host["peer_id"], 77]))
         result = env.join(host)
@@ -848,7 +850,7 @@ def test_name_scenario(env, case):
         assert bob["virtual_ip"] == POOL[0]
         env.writes.clear()
         assert code_of(lambda: env.join(host, name="BOB")) == "name_taken"
-        assert env.labels("join_room") == [f"VIP#{POOL[0]}"]
+        assert env.labels("join_room") == [f"VIP#{POOL[1]}"]   # 빈 주소 하나에서 한 번
     elif rid == "name-taken-concurrent":
         host = env.create()
         nonces = [env.nonce(), env.nonce()]
@@ -1498,7 +1500,7 @@ def test_request_now(env, case, monkeypatch):
     elif rid == "join":
         host = env.create()
         env.clock.now = NOW + LEASE - 1
-        jump_after_read(monkeypatch, env, "get_room", NOW + LEASE + 10_000)
+        jump_after_read(monkeypatch, env, "query_room", NOW + LEASE + 10_000)
         result = env.join(host)
         assert result["expires_in_s"] == 1
         assert env.raw(host["room_id"], f"PEER#{result['peer_id']}")["joined_at_ms"] == NOW + LEASE - 1
@@ -1571,8 +1573,8 @@ def test_nonce_replay(env, case):
             delete_room(env, host["room_id"])
         env.once("join_room", inner)
         assert code_of(lambda: env.join(host, nonce)) == "room_not_found"
-        # 바깥 .2 한 번, 안쪽 .2 와 .3. 바깥은 다음 주소로 넘어가지 않는다
-        assert env.labels("join_room") == [f"VIP#{POOL[0]}", f"VIP#{POOL[0]}", f"VIP#{POOL[1]}"]
+        # .2 는 이미 선점돼 있어 안쪽과 바깥이 같은 빈 주소 .3 을 한 번씩 시도한다. 바깥은 다른 주소로 넘어가지 않는다
+        assert env.labels("join_room") == [f"VIP#{POOL[1]}", f"VIP#{POOL[1]}"]
     else:
         pytest.fail(f"모르는 행 {rid}")
 
@@ -1619,7 +1621,7 @@ def test_stress(env, case, monkeypatch):
     if case["id"] == "five-joins":
         nonces = [env.nonce() for _ in range(5)]
         env.writes.clear()
-        gate_first_calls(monkeypatch, env.store, "get_room", 5)
+        gate_first_calls(monkeypatch, env.store, "query_room", 5)
         results = run_threads(5, lambda i: retry_internal(lambda: env.join(host, nonces[i])))
         joined = [r for r in results if isinstance(r, dict)]
         assert sorted(r["virtual_ip"] for r in joined) == POOL
@@ -1655,3 +1657,82 @@ def test_every_table_has_ids():
         assert len(seen) == len(set(seen))
         assert all(c.get("note") is not None for c in table)
     assert len(ALLOWED) == 17 and len(CANCEL_ACTIONS) == 15
+
+
+# ---------------------------------------------------------------------------
+# 출처: control_plane.md 2.5 배정 순서 (ADR 0045). 방을 한 번 읽고 빈 주소 가운데서 고른다. 그 사이 선점되면 빼고
+# 다시 고른다. 기본 고르기는 무작위다.
+
+@pytest.mark.store
+def test_join_picks_among_free_addresses(env):
+    picked = []
+
+    def pick(free):
+        picked.append(list(free))
+        return free[0]
+    env.svc._pick = pick
+    host = env.create()
+    env.join(host)
+    env.join(host)
+    env.writes.clear()
+    third = env.join(host)
+    assert picked[-1] == POOL[2:]                     # 선점된 두 주소는 후보가 아니다
+    assert third["virtual_ip"] == POOL[2]
+    assert len(env.labels("join_room")) == 1          # 트랜잭션 하나로 들어왔다
+
+
+@pytest.mark.store
+def test_join_repicks_when_address_taken_meanwhile(env):
+    host = env.create()
+    inner = {}
+    env.once("join_room", lambda: inner.update(env.join(host)))
+    outer = env.join(host)
+    assert inner["virtual_ip"] == POOL[0]
+    assert outer["virtual_ip"] == POOL[1]             # 빼고 다시 골랐다
+    vips = sorted(sk for sk in env.sks(host["room_id"]) if sk.startswith("VIP#"))
+    assert vips == sorted(["VIP#10.100.0.1", f"VIP#{POOL[0]}", f"VIP#{POOL[1]}"])
+
+
+@pytest.mark.store
+def test_join_room_full_without_a_transaction(env):
+    host = env.create()
+    for _ in POOL:
+        env.join(host)
+    env.writes.clear()
+    assert code_of(lambda: env.join(host)) == "room_full"
+    assert env.labels("join_room") == []              # 빈 주소가 없으면 쓰지 않는다
+
+
+@pytest.mark.store
+def test_default_pick_is_random_choice(store, logs, monkeypatch):
+    seen = []
+
+    def choice(free):
+        seen.append(list(free))
+        return free[-1]
+    monkeypatch.setattr(ops_module.secrets, "choice", choice)
+    clk = Clock()
+    svc = Service(store, now_ms=lambda: clk.now, mono_ns=lambda: clk.mono, boot_id=lambda: clk.boot)
+    host = svc.dispatch(Req("create_room", {"client_nonce": NONCES[0], "name": "H"}))
+    joined = svc.dispatch(Req("join_room", {"room_id": host["room_id"], "client_nonce": NONCES[1], "name": "P"}))
+    assert [s for s in seen if s[0].startswith("10.100.")] == [POOL]   # room_id 추첨도 choice 를 쓴다
+    assert joined["virtual_ip"] == POOL[-1]
+
+
+@pytest.mark.store
+def test_join_full_after_same_nonce_took_last_seat_replays(env, monkeypatch):
+    host = env.create()
+    for _ in POOL[:-1]:
+        env.join(host)
+    nonce = env.nonce()
+    real = env.store.query_room
+    first = {}
+
+    def query_room(rid, *a, **kw):
+        if not first:   # 사전 읽기 직전에 같은 nonce 의 다른 요청이 마지막 자리를 잡는다
+            monkeypatch.setattr(env.store, "query_room", real)
+            first.update(env.join(host, nonce))
+        return real(rid, *a, **kw)
+    monkeypatch.setattr(env.store, "query_room", query_room)
+    again = env.join(host, nonce)
+    assert again["peer_id"] == first["peer_id"] and again["virtual_ip"] == POOL[-1]

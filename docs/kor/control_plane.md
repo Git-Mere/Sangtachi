@@ -167,8 +167,8 @@ CSPRNG 가 값을 내지 못하면 요청을 보내지 않고 그 시도를 `CON
 | 대역 | `10.100.0.0/24` ([`spec.md`](spec.md) FR-4) |
 | 호스트(방 생성자) | `10.100.0.1`. 방 생성 시 확정 |
 | 참가자 풀 | `10.100.0.2` 부터 `10.100.0.(MAX_PEERS)` 까지. `MAX_PEERS` 가 5 이므로 풀은 `10.100.0.2` 부터 `10.100.0.5` 까지 넷이다 |
-| 배정 순서 | 풀을 낮은 주소부터 순회하며 `VIP#<ip>` 항목을 조건부 쓰기로 선점한다(6.3). 실패하면 다음 주소. 풀이 끝나면 `room_full` |
-| 시도 상한 | 풀 크기. 풀을 한 바퀴 돌면 끝난다. 무한히 돌지 않는다 |
+| 배정 순서 | 방을 `Query(pk)` 로 한 번 읽고, 풀에서 그 결과의 `VIP#` 를 뺀 빈 주소 가운데 무작위로 하나를 골라 `VIP#<ip>` 항목을 조건부 쓰기로 선점한다(6.3). 그 사이 선점되어 실패하면 그 주소를 빼고 다시 무작위로 고른다. 빈 주소가 없으면 `room_full` ([ADR 0045](decisions/0045-인원-확대-동시-참가-기준-변경과-참가-경합.md)) |
+| 시도 상한 | 풀 크기. 실패한 주소를 하나씩 빼므로 무한히 돌지 않는다 |
 | 회수 | 셋이다. 호스트가 4.6 `host_report` 로 그 피어의 이탈을 알리거나 그 참가를 거절하면 `PEER#` 와 `VIP#` 를 함께 지운다. 후보를 한 번도 등록하지 않은 채 `JOIN_REGISTER_GRACE_S` 가 지난 참가자는 서버가 같은 요청을 처리하면서 지운다(4.6). 방이 만료되면 남은 항목이 TTL 로 삭제된다(6.5) |
 
 **회수한 주소는 다음 `join_room` 새 참가가 바로 쓴다.** 되돌아올 자리를 비워 두지 않는다.
@@ -1198,7 +1198,7 @@ Connection: close\r\n
 | 연산 | 쓰기 | 조건 |
 |------|------|------|
 | `create_room` | 트랜잭션: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<호스트 이름 키>` put, `NONCE#` put | **다섯 put 전부 `attribute_not_exists(pk)`** 다. `ROOM` 실패는 `room_id` 충돌 → 재추첨(2.1). `NONCE#` 실패는 동시에 같은 nonce 가 들어온 것이므로 다시 읽어 그 결과를 돌려준다. `PEER#`·`VIP#`·`NAME#` 는 `ROOM` 이 없으면 있을 수 없으므로 실패가 나면 저장소가 앞선 방의 항목을 일부만 지운 상태다. 그때는 `internal` 이고 재추첨하지 않는다 |
-| `join_room` 새 참가 | 풀의 주소마다 트랜잭션: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<이름 키>` put, `PEER#<peer_id>` put, `NONCE#` put | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표 |
+| `join_room` 새 참가 | 고른 주소마다 트랜잭션: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<이름 키>` put, `PEER#<peer_id>` put, `NONCE#` put | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표 |
 | `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 경우다(4.6 서버 회수) |
 | `host_report` 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, 그 피어가 낀 `PAIR#` delete, `NONCE#<그 피어의 client_nonce>` delete | **`PEER#` 에만 `attribute_exists(pk)` 를 건다.** 그 조건이 실패하면 이미 없던 대상이고 `released` 에 담지 않는다(4.6). 나머지는 조건 없는 delete 다. 확인 전에 나간 피어는 `PAIR#` 가 아예 없고, 조건을 걸면 그 회수가 통째로 취소된다. `client_nonce` 를 읽을 수 없으면 `NONCE#` 만 빼고 지운다 |
 | `host_report` 거절 | 대상마다 트랜잭션: `PAIR#<lo>-<hi>` **ConditionCheck**, 그리고 위 회수와 같은 delete 넷(`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | ConditionCheck 는 `attribute_not_exists(pk)` 다. **`PEER#` 에는 `attribute_exists(pk)` 를 건다.** 어느 조건이든 실패하면 지우지 않고 `released` 에 담지 않는다. 오류가 아니다(4.6). `PAIR#` 가 없으므로 그것을 지우지 않는다. `client_nonce` 를 읽을 수 없으면 위 회수처럼 `NONCE#` 만 뺀다 |
@@ -1217,7 +1217,7 @@ Connection: close\r\n
 | 1 | `NONCE#` | **다른 사유가 무엇이든** 같은 nonce 의 요청이 먼저 성립한 것이다. `NONCE#` 를 다시 읽어 그 `room_id`·`peer_id` 로 방을 `Query` 하고 같은 응답을 돌려준다. 그 방이 만료됐으면 `room_expired` 다(4.2). `room_full` 이나 재추첨으로 가지 않는다. **다시 읽은 `room_id` 가 요청의 방과 다르면 `bad_request`** 다. nonce 를 다른 방에 재사용한 것이고, 사전 읽기 경로가 같은 입력에 내는 답과 같아야 한다 |
 | 2 | `ROOM` ConditionCheck (`join_room`) | 방을 다시 읽는다. 없으면 `room_not_found`, 만료됐으면 `room_expired`, 잠겼으면 `room_locked` 다. 만료되지도 잠기지도 않았으면 그 사이 잠금이 풀린 것이고 `internal` 이다. 클라이언트가 같은 `client_nonce` 로 다시 시도한다(8.3). 다음 주소로 넘어가지 않는다 |
 | 3 | `NAME#` (`join_room`) | `name_taken`. 다음 주소로 넘어가지 않는다(4.3) |
-| 4 | `VIP#` | 다음 주소. 풀이 끝나면 `room_full` |
+| 4 | `VIP#` | 그 주소를 빼고 남은 빈 주소 가운데 다시 고른다(2.5). 남은 빈 주소가 없으면 `room_full` |
 | 5 | `PEER#` | `peer_id` 재추첨. 상한은 `MAX_PEER_ID_ATTEMPTS` |
 | 6 | `ROOM` put (`create_room`) | `room_id` 재추첨. 상한은 `MAX_ROOM_ID_ATTEMPTS` |
 | - | 조건 실패가 아닌 사유 (`TransactionConflict`, 스로틀) | `internal`. 클라이언트가 8.3 오류 분류와 재시도의 규칙대로 재시도한다 |
@@ -1258,7 +1258,7 @@ Connection: close\r\n
 | 연산 | 읽기 |
 |------|------|
 | `create_room` | `NONCE#` GetItem (멱등성). 있으면 그 `room_id` 로 `Query` 해 같은 응답을 조립 |
-| `join_room` 새 참가 | `NONCE#` GetItem → 있으면 저장된 `room_id` 가 요청과 같아야 한다(다르면 `bad_request`. nonce 를 다른 방에 재사용한 것이다) → 없으면 `ROOM` GetItem (존재·만료·잠금) → 트랜잭션 |
+| `join_room` 새 참가 | `NONCE#` GetItem → 있으면 저장된 `room_id` 가 요청과 같아야 한다(다르면 `bad_request`. nonce 를 다른 방에 재사용한 것이다) → 없으면 `Query(pk)` 로 `ROOM` (존재·만료·잠금)과 선점된 `VIP#` → 트랜잭션 |
 | `register_candidate` | `Query(pk)` 로 `ROOM` 과 `PEER#` 전부 (만료·토큰 검사) → `PEER#` update |
 | `get_peers` | `Query(pk)` 한 번. `ROOM` 과 `PEER#` 와 `PAIR#` 전부가 나온다. 토큰 검사도 그 결과로 한다 |
 | `host_report` | `Query(pk)` 로 만료·호출자 판정 → 회수·확인·갱신 쓰기 → **`Query(pk)` 를 다시 읽어** 응답을 조립 (4.6). 읽기가 두 번인 이유는 그 절에 있다 |
@@ -1790,7 +1790,7 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
 | 일시 오류 | 전송 오류(3.5), `internal`, `unavailable` | connect 타임아웃, 500, 503 |
 
 **재시도를 판단하는 것은 `[loop]` 다.** `[control]` 은 한 번의 요청을 보내고 결과를 응답 큐에
-넣을 뿐이다([`concurrency.md`](concurrency.md) 8장 `[control]` 스레드). 재시도 횟수와 1초 간격 타이머는
+넣을 뿐이다([`concurrency.md`](concurrency.md) 8장 `[control]` 스레드). 재시도 횟수와 간격 타이머는
 `[loop]` 가 세션 상태 옆에 들고, 재시도할 때 요청 큐에 같은 요청을 다시 넣는다. 그래야
 `[control]` 이 "유일한 상태는 해석된 서버 주소" 라는 그 절의 규칙을 지킨다.
 
@@ -1798,10 +1798,12 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
 
 | 연산 | 일시 오류 시 |
 |------|--------------|
-| `create_room`, `join_room` 새 참가 | **같은 `client_nonce` 로** 1초 간격, **첫 시도를 포함해 총 3회**. 넘기면 `CONTROL_PLANE_EXCHANGE_FAILED` |
-| `register_candidate` | 1초 간격, 첫 시도를 포함해 총 3회. 교체 의미(4.4)라 재시도가 안전하다 |
+| `create_room`, `join_room` 새 참가 | **같은 `client_nonce` 로** 재시도 간격을 두고, **첫 시도를 포함해 총 3회**. 넘기면 `CONTROL_PLANE_EXCHANGE_FAILED` |
+| `register_candidate` | 재시도 간격을 두고, 첫 시도를 포함해 총 3회. 교체 의미(4.4)라 재시도가 안전하다 |
 | `get_peers` | **재시도 규칙이 따로 없다.** 다음 폴링이 곧 재시도다. 폴링 간격과 마감은 [`protocol.md`](protocol.md) 11장 타이머 |
 | `host_report` | **재시도 규칙이 따로 없다.** 다음 주기가 곧 재시도다. 멱등하므로(4.6) 보고하지 못한 `departed` 를 다시 담아 보낸다(4.6). 일시 오류가 이어져 임대가 끊겨도 터널은 유지한다(5.1). 확정 오류도 아래 일반 규칙이 아니라 4.6 의 오류 표를 따른다 |
+
+**재시도 간격은 0.5~1초의 무작위 값이다.** 재시도마다 새로 뽑는다. 같은 방에 함께 들어오다 충돌한 참가들이 다음 시도에 다시 함께 몰리지 않게 한다. 상한이 1초라 1초 간격을 전제로 한 상한 계산은 그대로 성립한다([ADR 0045](decisions/0045-인원-확대-동시-참가-기준-변경과-참가-경합.md)).
 
 확정 오류는 재시도하지 않고 즉시 `CONTROL_PLANE_EXCHANGE_FAILED` 다. **`rate_limited` 도
 확정 오류다.** 사람이 다시 시작한다. `host_report` 만 예외이고 4.6 의 오류 표를 따른다.

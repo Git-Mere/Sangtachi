@@ -1,11 +1,13 @@
 #include "sangtachi/control/ops.hpp"
 
+#include "sangtachi/control/constants.hpp"
 #include "sangtachi/control/http.hpp"
 #include "sangtachi/log.hpp"
 #include "sangtachi/peer/candidates.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -983,5 +985,26 @@ TEST_CASE("control_ops: host_report action table", "[control][ops]") {
         const auto reply = c.body.empty() ? transport_failure<HostReport>()
                                           : interpret_host_report(respond(c.body), kSelf, kNoSubnets);
         CHECK(host_report_action(reply) == c.action);
+    }
+}
+
+TEST_CASE("control_ops: retry interval stays within 8.3 bounds", "[control][ops]") {
+    // control_plane.md 8.3: 0.5~1초. 상한이 1초라 1초를 전제로 한 시간 계산이 그대로 성립한다.
+    CHECK(retry_ms_from(0) == kRetryIntervalMinMs);
+    CHECK(retry_ms_from(500) == kRetryIntervalMs);
+    CHECK(retry_ms_from(501) == kRetryIntervalMinMs);
+    std::uint64_t lo = kRetryIntervalMs;
+    std::uint64_t hi = kRetryIntervalMinMs;
+    for (std::uint32_t r = 0; r <= 0xFFFF; ++r) {
+        const auto ms = retry_ms_from(static_cast<std::uint16_t>(r));
+        lo = std::min(lo, ms);
+        hi = std::max(hi, ms);
+    }
+    CHECK(lo == kRetryIntervalMinMs);
+    CHECK(hi == kRetryIntervalMs);
+    for (int i = 0; i < 64; ++i) {
+        const auto ms = random_retry_ms();
+        CHECK(ms >= kRetryIntervalMinMs);
+        CHECK(ms <= kRetryIntervalMs);
     }
 }

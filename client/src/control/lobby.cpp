@@ -309,10 +309,12 @@ std::string_view to_token(LobbyRole role) noexcept {
 
 // ---------------------------------------------------------------- Lobby
 
-Lobby::Lobby(NonceSource nonce, std::string name, LobbyClock clock, CandidateCollector collect)
+Lobby::Lobby(NonceSource nonce, std::string name, LobbyClock clock, CandidateCollector collect,
+             RetryDelay retry_delay)
     : nonce_(std::move(nonce)),
       clock_(std::move(clock)),
       collect_(std::move(collect)),
+      retry_delay_(std::move(retry_delay)),
       name_(std::move(name)) {}
 
 Millis Lobby::now() const {
@@ -684,7 +686,7 @@ void Lobby::run_due(Batch& out) {
 
 void Lobby::retry_or_fail(Batch& out) {
     if (tries_ < kMaxTries) {
-        arm(out, kRetryTimer, kRetryIntervalMs);
+        arm(out, kRetryTimer, retry_delay_ ? retry_delay_() : kRetryIntervalMs);
         return;
     }
     fail(out, FailCode::kControlPlaneExchangeFailed);

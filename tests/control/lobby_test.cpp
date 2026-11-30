@@ -157,8 +157,9 @@ struct Sent {
 
 class Sim {
 public:
-    explicit Sim(std::string name = std::string(kName), CandidateCollector collect = {})
-        : lobby([this] { return next_nonce(); }, std::move(name), [this] { return now; }, std::move(collect)) {
+    explicit Sim(std::string name = std::string(kName), CandidateCollector collect = {}, RetryDelay retry_delay = {})
+        : lobby([this] { return next_nonce(); }, std::move(name), [this] { return now; }, std::move(collect),
+                std::move(retry_delay)) {
         secrets.emplace_back(kToken);
     }
 
@@ -986,6 +987,25 @@ TEST_CASE("lobby: a transient failure then success continues the attempt") {
     sim.reply(issued());
     CHECK(sim.printed == std::vector<std::string>{"ROOM ABCDEF"});
     CHECK(sim.stun_running);
+}
+
+TEST_CASE("lobby: the retry timer uses the injected delay each time") {
+    // control_plane.md 8.3: 재시도 간격은 시도마다 새로 뽑는다. 상한을 넘는 값은 주입하지 않는다.
+    std::vector<std::uint64_t> delays{700, 523};
+    std::size_t drawn = 0;
+    Sim sim(std::string(kName), {}, [&] { return delays.at(drawn++); });
+    sim.command("host");
+    for (const auto delay : delays) {
+        const Millis answered = sim.now;
+        sim.reply(err<Issued>(Outcome::kTransient, Failure::kInternal));
+        REQUIRE(sim.armed(kRetryTimer));
+        CHECK(sim.timers.find(kRetryTimer)->second == answered + delay);
+        sim.advance(delay - 1);
+        CHECK_FALSE(sim.in_flight.has_value());
+        sim.advance(1);
+        REQUIRE(sim.in_flight.has_value());
+    }
+    CHECK(drawn == 2);
 }
 
 TEST_CASE("lobby: definite failures fail at once without retry") {

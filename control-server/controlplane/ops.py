@@ -11,8 +11,9 @@ tests/test_ops.py 와 tests/test_host_report.py 의 store 행이다. 변이는 t
 from __future__ import annotations
 
 import hmac
+import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from controlplane import clock, ids, log
 from controlplane import store as storage
@@ -139,7 +140,7 @@ def reclaim_verdict(peer: dict, host_peer_id: int, now_ms: int) -> tuple[str, st
 
 _UINT32_MAX = 2**32 - 1
 
-# 2.5 참가자 풀. 낮은 주소부터 10.100.0.(MAX_PEERS) 까지. 순회의 시도 상한이 곧 풀 크기다.
+# 2.5 참가자 풀. 10.100.0.2 부터 10.100.0.(MAX_PEERS) 까지.
 PARTICIPANT_POOL = tuple(f"10.100.0.{n}" for n in range(2, MAX_PEERS + 1))
 
 
@@ -214,8 +215,11 @@ class Service:
     """
 
     def __init__(self, store, *, now_ms: Callable[[], int] | None = None,
-                 mono_ns: Callable[[], int] | None = None, boot_id: Callable[[], str] | None = None) -> None:
+                 mono_ns: Callable[[], int] | None = None, boot_id: Callable[[], str] | None = None,
+                 pick: Callable[[Sequence[str]], str] | None = None) -> None:
         self.store = store
+        # 2.5 배정 순서. 빈 주소 가운데 하나를 고른다. 기본은 무작위다. 시험이 주입한다.
+        self._pick = secrets.choice if pick is None else pick
         self._now_ms = clock.now_wall_ms if now_ms is None else now_ms
         self._mono_ns = clock.now_mono_ns if mono_ns is None else mono_ns
         self._boot_id = clock.current_boot_id if boot_id is None else boot_id
@@ -279,16 +283,17 @@ class Service:
         found = self.store.get_nonce(nonce)
         if found is not None:
             return self._replay_join(found, room_id, now)
-        room = self.store.get_room(room_id)
+        view = self.store.query_room(room_id)  # 6.3 읽기 표. 방과 선점된 주소를 한 번에 읽는다 (2.5)
+        room = view.room
         _check_room(room, now)
         if room["locked"]:  # 4.3. 만료가 잠금보다 먼저다. 자리를 선점하지 않고 풀을 돌지 않는다
             raise OpError("room_locked")
+        free = [vip for vip in PARTICIPANT_POOL if vip not in view.vips]
         peer_id = ids.new_peer_id()
         token = ids.new_peer_token()
         drawn = 1
-        index = 0
-        while index < len(PARTICIPANT_POOL):
-            vip = PARTICIPANT_POOL[index]
+        while free:  # 4번마다 하나씩 준다. 시도 상한이 곧 풀 크기다
+            vip = self._pick(free)
             result = self.store.join_room(room_id, vip, peer_id, token, nonce, now, room["expires_at_ms"], name)
             if result == storage.JOINED:
                 log.emit("INFO", "vip.claimed", virtual_ip=vip, peer_id=peer_id)
@@ -296,23 +301,28 @@ class Service:
                         "expires_in_s": expires_in_s(room["expires_at_ms"], now)}
             if result == storage.NONCE_EXISTS:  # 1번. 같은 nonce 가 먼저 성립했다
                 return self._replay_join(self._reread_nonce(nonce), room_id, now)
-            if result == storage.ROOM_GONE:  # 2번. 방을 다시 읽는다. 다음 주소로 넘어가지 않는다
+            if result == storage.ROOM_GONE:  # 2번. 방을 다시 읽는다. 다른 주소로 넘어가지 않는다
                 again = self.store.get_room(room_id)
                 _check_room(again, now)
                 if again["locked"]:
                     raise OpError("room_locked")
                 raise OpError("internal", "그 사이 방의 잠금이 풀렸다")
-            if result == storage.NAME_TAKEN:  # 3번. 다음 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)
+            if result == storage.NAME_TAKEN:  # 3번. 다른 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)
                 raise OpError("name_taken")
-            if result == storage.VIP_TAKEN:  # 4번. 다음 주소
-                index += 1
-            elif result == storage.PEER_ID_TAKEN:  # 5번. peer_id 재추첨
+            if result == storage.VIP_TAKEN:  # 4번. 그 사이 선점됐다. 빼고 다시 고른다
+                free.remove(vip)
+            elif result == storage.PEER_ID_TAKEN:  # 5번. peer_id 재추첨. 같은 주소를 다시 시도한다
                 drawn += 1
                 if drawn > MAX_PEER_ID_ATTEMPTS:
                     raise OpError("internal", "peer_id 재추첨 상한에 닿았다")
                 peer_id = ids.new_peer_id()
             else:
                 raise OpError("internal", "join_room 의 결과를 판정할 수 없다")
+        # 같은 nonce 의 다른 요청이 사전 읽기 사이에 마지막 자리를 잡았을 수 있다. 쓰지 않고 끝나는 경로라 취소 사유
+        # 1번이 알려 주지 않는다. 다시 읽어 재생한다 (4.3 멱등성)
+        found = self.store.get_nonce(nonce)
+        if found is not None:
+            return self._replay_join(found, room_id, now)
         raise OpError("room_full")
 
     def _replay_join(self, found: dict, room_id: str, now: int) -> dict:

@@ -1,5 +1,6 @@
 #include "sangtachi/control/ops.hpp"
 
+#include "sangtachi/control/constants.hpp"
 #include "sangtachi/control/http.hpp"
 #include "sangtachi/control/json.hpp"
 #include "sangtachi/log.hpp"
@@ -85,6 +86,18 @@ std::optional<ClientNonce> generate_client_nonce() {
         return std::nullopt;
     }
     return ClientNonce::from_bytes(bytes);
+}
+
+std::uint64_t retry_ms_from(std::uint16_t random) noexcept {
+    return kRetryIntervalMinMs + random % (kRetryIntervalMs - kRetryIntervalMinMs + 1);
+}
+
+std::uint64_t random_retry_ms() {
+    std::array<std::byte, 2> bytes{};
+    if (!platform::random_bytes(bytes)) {
+        return kRetryIntervalMs;
+    }
+    return retry_ms_from(static_cast<std::uint16_t>((static_cast<unsigned>(bytes[0]) << 8) | static_cast<unsigned>(bytes[1])));
 }
 
 std::string_view to_token(CandidateKind kind) noexcept {

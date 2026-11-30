@@ -548,7 +548,7 @@ stops the upload from blocking `[loop]`.
 **The GUI build's command queue is the same queue.** The producer is `[gui]` instead of `[console]`.
 
 **The screen queue exists only in the GUI build.** It is the same kind of ring, with `[loop]` as producer and `[gui]` as consumer. One entry is the whole state the window shows.
-It holds whether it is in the lobby, the role, whether a control request is outstanding, the name, the room code, the own virtual IP, the member list, the last failure line and its number, and the preparation and shutdown stage.
+It holds whether it is in the lobby, the role, whether a control request is outstanding, the name, the room code, the own virtual IP, the member list, for a host the join request list and the lock state, the last failure line and its number, and the preparation and shutdown stage.
 
 - The queue has 4 slots. `[loop]` uses at most 2 of them and leaves the other 2 for the final state after the loop ends (shutting down, finished, or failed). Once the
   loop ends, there is no later iteration to push again

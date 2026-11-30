@@ -519,6 +519,23 @@ FAIL <실패 코드> <상대> <사람이 읽는 문장>
 > **왜.** CLI 와 콘솔이 다른 경로로 방에 들어가면 같은 실패가 들어온 경로에 따라 다르게
 > 끝난다. 규칙을 한 벌로 둔다.
 
+**방의 호스트 명령.** 호스트가 방에 있는 동안 참가 요청에 답하고 방을 잠근다([`spec.md`](spec.md) FR-17). 요청을 언제
+어떻게 보내는지는 [`control_plane.md`](control_plane.md) 4.6 수락과 거절이 갖는다.
+
+| 명령 | 하는 일 | 받는 때 |
+|------|---------|---------|
+| `approve <이름>` | 그 이름의 참가 요청을 수락한다 | 호스트로 방에 있고 그 이름의 참가 요청이 있을 때 |
+| `reject <이름>` | 그 이름의 참가 요청을 거절한다 | 같다 |
+| `lock` | 방을 잠근다. 새 참가가 `room_locked` 로 끝난다 | 호스트로 방에 있고 방이 서버에서 끝나지 않았을 때 |
+| `unlock` | 잠금을 푼다 | 같다 |
+
+- 이름은 명령을 받은 때 마지막 `host_report` 응답의 `peers` 에서 `peer_id` 로 바꾼다. 대소문자를 무시한다. 방 안의 이름 유일성이
+  대소문자를 무시하기 때문이다(`control_plane.md` 2.7). 그 뒤는 `peer_id` 로 처리한다
+- 참가 요청은 응답의 `peers` 가운데 `ready` 가 거짓이고 아직 수락도 거절도 하지 않은 피어다
+- 미결 제어 요청이 있어도 받는다. 호출은 그 응답을 받은 직후에 나간다(`control_plane.md` 4.6 의 즉시 호출)
+- 받지 않는 때의 명령과 형식이 틀린 명령은 로비 명령과 같이 요청을 보내지 않고 `WARN` 한 줄을 남긴다. 이미 잠긴 방의 `lock` 과
+  잠기지 않은 방의 `unlock` 은 아무것도 하지 않는다
+
 **로비 명령 밖의 콘솔 명령.**
 
 | 명령 | 하는 일 |
@@ -536,7 +553,9 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 |------|------|
 | 로그 파일을 연 직후(9장 로그 출력) | `Loading...`. 어댑터와 방화벽 규칙까지 몇 초가 걸린다. 줄을 바꾸지 않고, 그 자리에 다음 줄이나 입력 자리가 나오기 전에 지운다 |
 | 역할 없이 기동해 로비에 들어갔을 때, 로비로 돌아올 때, 로비의 `help` | 로비 안내. 머리 줄에 지금 이름, 그 아래 로비 명령과 `quit` |
-| 방의 `help` | 방 안내. 머리 줄에 방 코드, 이름, 가상 IP, 그 아래 `leave`, `help`, `quit` |
+| 방의 `help` | 방 안내. 머리 줄에 방 코드, 이름, 가상 IP, 그 아래 `leave`, `help`, `quit`. 호스트면 잠금 상태와 위 호스트 명령도 낸다 |
+| 참가 요청이 처음 보일 때(호스트) | 그 이름과, 답할 `approve`·`reject` 명령 |
+| 승인 창이 지나 거절했을 때(호스트) | 그 이름 |
 | `ROOM` 줄 뒤 | 다음 할 일과 자기 가상 IP |
 | 세션이 `CONNECTED` 에 들어갔을 때 | 그 상대의 이름 |
 | `name` 으로 이름을 바꿨을 때 | 바꾼 이름 |
@@ -599,6 +618,8 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 | `host` | 방 만들기 버튼 |
 | `join <방 코드>` | 방 코드 칸과 참가 버튼. 형식 검사는 `--room` 과 같다 |
 | `leave` | 방 나가기 버튼 |
+| `approve <이름>`, `reject <이름>` | 참가 요청 목록. 요청마다 이름과 수락·거절 버튼을 한 줄씩 보인다. 호스트로 방에 있을 때만 있다 |
+| `lock`, `unlock` | 방 잠금 체크 상자. 호스트로 방에 있고 방이 서버에서 끝나지 않았을 때만 켜진다 |
 | `quit` | 창 닫기. 확인을 묻지 않는다 |
 | `help`, `counters` | 없다 |
 | `ROOM` 줄 | 방 코드 표시와 복사 버튼 |
@@ -618,7 +639,8 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 - 표준 출력과 표준 오류는 없다. 로그는 9장 로그 출력의 로그 파일로만 간다. 로컬 기록 파일은 콘솔 빌드와 같다
 - 창을 닫으면 정리가 끝날 때까지 `Closing...` 을 보인다
 
-**멤버 목록.** 방에 있으면 멤버마다 이름, 가상 IP, 연결 상태를 한 줄씩 보인다. 출처는 명부다([`protocol.md`](protocol.md) 5.7
+**멤버 목록.** 방에 있으면 멤버마다 이름, 가상 IP, 연결 상태를 한 줄씩 보인다. 수락하지 않은 참가 요청은 명부에 없으므로 이 목록에
+없고 위 참가 요청 목록에만 있다. 출처는 명부다([`protocol.md`](protocol.md) 5.7
 ROSTER). 플레이어는 받아들인 마지막 명부를, 호스트는 자기가 보내는 명부를 보인다. 연결 상태는 비트 0 의 두 값뿐이다. 자기 줄에는 `(you)` 를
 붙인다. 명부에서 빠진 멤버는 줄을 지운다. 창은 명부에 없는 상태를 만들지 않는다.
 
@@ -795,6 +817,7 @@ Host                 AWS (조율 / 텔레메트리)            Player
  |--- host_report -------->|<-------- get_peers ------|
  |<-- peers (후보 없음) ----|--- ready: false -------->|
  |                         |                          |
+ | 사람이 수락한다         |                          |
  |--- host_report(confirm)>|                          |
  |<-- 쌍 준비 완료 ---------|                          |
  |                         |<-------- get_peers ------|
@@ -970,7 +993,7 @@ Windows 라우팅은 가상 어댑터에 `10.100.0.0/24` 경로를 붙여 처리
 | 코드 | 사람이 읽는 문장 |
 |------|------------------|
 | `STUN_DISCOVERY_FAILED` | Could not find this computer's internet address. Check the network connection and try again. |
-| `CONTROL_PLANE_EXCHANGE_FAILED` | Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you. |
 | `HOLE_PUNCH_TIMEOUT` | Could not make a direct connection to the other player. Try again with one of you on a different network. |
 | `PEER_HANDSHAKE_FAILED` | The connection opened in one direction only. Check the firewall settings and try again. |
 | `TUNNEL_DROPPED` | The connection to the other player was lost. They may have left, or the network is unstable. |

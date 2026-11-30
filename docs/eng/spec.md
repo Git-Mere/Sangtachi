@@ -58,6 +58,7 @@ When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued a
 - Windows installer
 - Automatic reconnection
 - Six or more parties in one virtual network
+- Room admission control: host accept/reject and room lock (FR-17)
 - Validation with a UDP-based game
 - macOS client
 - Mobile client
@@ -84,8 +85,9 @@ When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued a
 | FR-12 | When a player enters `10.100.0.1:25565` in the Minecraft server address field, the client connects to the server on the remote host. |
 | FR-13 | Every connection attempt records success or failure and, on failure, a per-stage code (`STUN_DISCOVERY_FAILED`, `CONTROL_PLANE_EXCHANGE_FAILED`, `HOLE_PUNCH_TIMEOUT`, `PEER_HANDSHAKE_FAILED`, `TUNNEL_DROPPED`). |
 | FR-14 | The client collects connection establishment time, RTT, packet loss, jitter, transfer volume, and session duration and reports them to the **telemetry service**. It does not report them to the control plane. The telemetry service stores what it receives and emits metrics for aggregation to Amazon CloudWatch. The metrics are viewed in a CloudWatch dashboard. The graphs of the field measurement report are drawn by an analysis tool ([ADR 0042](decisions/0042-experiment-graphs-drawn-by-analysis-tool.md)). |
-| FR-15 | The client provides five actions through a GUI: create a room under a chosen name and show the room code, join by entering a name and a room code, a member list with each member's name and connection status, display of the FR-13 per-stage code on failure, and quit by closing the window. Any other screen is out of scope. |
-| FR-16 | A peer that creates or joins a room chooses a display name. The name is unique within the room. Places a person sees (the failure line, the member list) refer to a member by this name. The name is used only for display, not for peer identification or packet validation. [`control_plane.md`](control_plane.md) 2.7 `name` owns the format ([ADR 0015](decisions/0015-refer-to-members-by-display-name.md)). |
+| FR-15 | The client provides five actions through a GUI: create a room under a chosen name and show the room code, join by entering a name and a room code, a member list with each member's name and connection status, display of the FR-13 per-stage code on failure, and quit by closing the window. Apart from the FR-17 admission-control screen, any other screen is out of scope. |
+| FR-16 | A peer that creates or joins a room chooses a display name. The name is unique within the room. Places a person sees (the failure line, the member list) refer to a member by this name. The name is used only for display and for commands in which a person points at a member (FR-17), not for peer identification or packet validation. A name in a command is turned into a `peer_id` when the command is received. [`control_plane.md`](control_plane.md) 2.7 `name` owns the format ([ADR 0015](decisions/0015-refer-to-members-by-display-name.md)). |
+| FR-17 | The host accepts or rejects join requests. Before acceptance the participant does not receive the host's candidates. A request not answered within the approval window is treated as rejected. The host can lock the room, and no new join enters a locked room. The Windows GUI and the console provide the same controls. [`control_plane.md`](control_plane.md) 4.6 `host_report` owns the rules and [`protocol.md`](protocol.md) Chapter 11 Timers owns the approval window ([ADR 0043](decisions/0043-room-admission-control.md)). This is a stretch goal. |
 
 **The tunnel carries the FR-15 connection status.** The host sends the room roster and each
 member's name and connection status to every player as a `ROSTER` ([`protocol.md`](protocol.md) 5.7). The

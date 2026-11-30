@@ -25,6 +25,7 @@ Maps each ID in [`spec.md`](spec.md) to the phase that satisfies it. No ID may b
 | 7 | FR-10, FR-11, NFR-2, NFR-6, T-3 |
 | 8 | FR-12, FR-15, NFR-5, T-4, T-5, T-7 |
 | 9 | FR-14, NFR-7, NFR-10, T-6, A-1 to A-3 |
+| Stretch 1 | FR-17 |
 | All phases | NFR-1, NFR-8, C-1, C-4, C-5 |
 
 **NFR-4 (own implementation) is not judged by a behavior test.** Whether we wrote the STUN,
@@ -1487,6 +1488,33 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | UDP-based game validation | Further proof that the tunnel is game-agnostic |
 | macOS client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting. `platform/posix` is the place macOS would share ([ADR 0035](decisions/0035-linux-console-client.md)) |
 | Mobile client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting |
+| Room admission control | Even with the room code, nobody gets in without the host's acceptance. See "Stretch 1" below ([ADR 0043](decisions/0043-room-admission-control.md)) |
+
+**Order.** The four below are done in this order. If time runs short, cut from the end. The other rows are not done this time.
+
+| Order | Item | To decide before starting |
+|:---:|------|------------------|
+| 1 | Room admission control | Nothing. ADR 0043 decided it |
+| 2 | Virtual network with 6 or more parties | The new `MAX_PEERS`. Measure the host's cost first and decide from it. Write the criteria in an ADR before measuring |
+| 3 | GUI polish | The boundary with "advanced GUI" in the [`spec.md`](spec.md) exclusion list. Write it in an ADR |
+| 4 | Encryption and peer authentication | Whether to do it, and the crypto library. The library is a product dependency and needs instructor approval (`spec.md` NFR-5). If not done, go only as far as a design ADR |
+
+### Stretch 1: Room admission control
+
+**Work.**
+
+- Control server: `reject` and `lock` in `host_report`, `room_locked` in `join_room` ([`control_plane.md`](control_plane.md) 4.3, 4.6, 6.3). Tests and mutation cases
+- Client: replace the automatic `confirm` with waiting for acceptance. Approval window, console commands, the GUI's join-request rows and lock ([`architecture.md`](architecture.md) 3.5 Startup Inputs)
+- Test harnesses and field scripts send `approve` to the host
+- Server deployment. After the repository owner approves
+
+**Verification.**
+
+- Client unit tests. Before acceptance nothing goes into `confirm`. Accepting reports at once. If skipped for lack of candidates, it goes into the next report again. After the approval window, the request is rejected
+- Server unit tests. `join_room` into a locked room, unlocking, a retry with the same `client_nonce`, `reject` not deleting a peer that has `PAIR#`. A mutant dies for every new decision branch
+- `lobby-check` cases in `scripts/test.ps1 -Full`. Before acceptance the player does not receive the host's candidates. A rejected participant's seat frees at once. A locked room gives `room_locked`. Accepting just before the approval window ends still connects within the player's deadline
+- One field run. A Linux console host and a Windows GUI player, from acceptance to a Minecraft connection
+- During that field run, DynamoDB usage stays at or below the provisioned capacity in [`control_plane.md`](control_plane.md) 7.6 and throttles are 0. The method is the same as the CloudWatch table metrics item in the Phase 3 verification "Deployment" group
 
 ---
 

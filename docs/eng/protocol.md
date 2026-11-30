@@ -547,8 +547,9 @@ dropped and `drop_roster_direction` is incremented.
 **The roster holds everyone in the room, including itself.** The host is in it and so is the
 receiver. There is no rule for the receiver to filter out its own entry.
 
-- Everyone in the room is the host itself and the `peers` elements of the last `host_report` response the
-  host received ([`control_plane.md`](control_plane.md) 4.6). It is not built from the session list. A member
+- Everyone in the room is the host itself and those `peers` elements of the last `host_report` response the
+  host received that the host accepted ([`control_plane.md`](control_plane.md) 4.6). Accepted means the element's `ready` is true or it
+  is in the host's accept list. A join request not accepted is not included. It is not built from the session list. A member
   with no session yet (9.1 `IDLE`) is included, and sessions kept in a terminal state (5.6) do not decide
   membership
 - For a player entry, bit 0 is 1 only when the session with that member is `CONNECTED`, as below. With no
@@ -1727,7 +1728,8 @@ validation.
 | STUN deadline | 5s. **Per server**. A response that arrives late, after the deadline has passed, is not used | First request sent to that server | None | Response from that server |
 | `get_peers` polling | 500ms interval. **Player only** | **Successful `register_candidate` response** | Each response | Ready response for that pair |
 | `get_peers` deadline | 60s. Player only. **Counted per pair** | The moment that peer first appears in a response. For the first peer, the successful `register_candidate` response | None | Ready response for that pair |
-| `host_report` period | 5s while a slot is free, 30s when full. **Host only**. The values come from `HOST_REPORT_OPEN_S` and `HOST_REPORT_FULL_S` in `control_plane.md` 2.6 | Successful `create_room` response | Each send. When a session ends, it sends immediately without waiting for the period (`control_plane.md` 4.6) | Leaving the room, the first row of the 4.6 error table (the room has ended on the server) |
+| `host_report` period | 5s while a slot is free, 30s when full. Even when full, 5s while a peer with `ready` false or an unreported `departed`, accept, or reject exists (`control_plane.md` 4.6 interval). **Host only**. The values come from `HOST_REPORT_OPEN_S` and `HOST_REPORT_FULL_S` in `control_plane.md` 2.6 | Successful `create_room` response | Each send. When a session ends, or on an accept, reject, or lock change, it sends immediately without waiting for the period (`control_plane.md` 4.6) | Leaving the room, the first row of the 4.6 error table (the room has ended on the server) |
+| Approval window | 45s. **Host only**. Counted per pair. On expiry the host rejects that join (`control_plane.md` 4.6 Accept and Reject) | When that peer first appears in a `host_report` response with `ready: false` | None | The host's accept or reject, the peer disappearing from the response |
 | Punch delay | Value computed in 10.2 Rendezvous | Ready response for that pair | None | Punch starts on expiry |
 | `HELLO` retransmission | 200ms interval | Punch start, **9.5 renegotiation (step 10)**. For renegotiation before the punch start, at the punch start (9.5) | Each send | `CONNECTED` reached, 9.6 failure transition |
 | Punch deadline | 10s | **Actual local punch start** | 9.5 renegotiation. Not reset by renegotiation before the punch start (9.5) | `CONNECTED` reached |
@@ -1796,6 +1798,11 @@ In exchange, a datagram that arrived just before a deadline can be pushed to the
 to the timer. While the loop keeps up with the load this delay is under 1ms, two orders of magnitude
 below the shortest deadline (200ms). If the loop persistently cannot keep up, the socket buffer overflows
 and packets are dropped. That is overload, not a timer ordering problem.
+
+**Why the approval window is 45s.** Even when the host accepts at the end of the window, the player has to see the ready state within
+its own `get_peers` deadline (60s). The host sees the request up to `HOST_REPORT_OPEN_S` later than the player's deadline starts, and
+loses the same interval again if the accept report fails once. The calculation and the rejected value are in
+[ADR 0043](decisions/0043-room-admission-control.md). Revisit this value when the `get_peers` deadline or the `host_report` interval changes.
 
 Why the idle timeout is **50s** and not 45s: a keepalive is sent once immediately on entering
 `CONNECTED`, so within 45s there are 4 send opportunities at 0s, 15s, 30s, 45s. At 45s the last send

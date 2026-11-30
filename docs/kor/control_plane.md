@@ -54,8 +54,8 @@
 | 가정 | 내용 | 결과 |
 |------|------|------|
 | 서버를 신뢰한다 | 클라이언트는 서버가 돌려준 상대 후보와 가상 IP 를 검증 없이 쓴다. 후보 위생(`protocol.md` 10.1 후보 수집과 위생)은 클라이언트가 따로 적용하지만 그것은 형식 검사이고 진위 검사가 아니다 | 악의적 서버는 임의의 후보를 넣어 클라이언트를 제3자에게 200ms 마다 패킷을 보내는 **반사 도구**로 쓸 수 있다. 그 반사의 상한은 `protocol.md` 2장 보안 모델이 적는다. 아래 "반사 후보를 넣는 것" 을 같이 본다 |
-| `room_id` 가 유일한 비밀이다 | 방에 참가하는 데 필요한 것은 `room_id` 하나다. 호스트가 그것을 참가자에게 다른 채널로 전달한다 | `room_id` 를 아는 임의의 호출자가 두 번째 피어로 참가해 후보를 받고 게임 상대가 된다. **방 탈취**다. 그러면 진짜 참가자는 `room_full` 을 받는다 |
-| 경로상 관측자가 있다 | TCP 평문이라 경로상 관측자가 `room_id`, `peer_token`, 양쪽의 로컬·공인 엔드포인트를 읽는다 | 위와 같은 방 탈취, 그리고 **내부망 주소 노출.** 로컬 후보는 사설 IP 와 포트다 |
+| `room_id` 가 유일한 비밀이다 | 방에 참가하는 데 필요한 것은 `room_id` 하나다. 호스트가 그것을 참가자에게 다른 채널로 전달한다 | `room_id` 를 아는 임의의 호출자가 참가해 자리를 선점하고 호스트에게 참가 요청을 띄운다. 호스트가 수락하기 전에는 호스트의 후보를 받지 못하고 게임 상대가 되지 못한다(4.6 수락과 거절). 호스트가 거절하거나 승인 창이 지날 때까지 그 자리는 차 있고, 그동안 진짜 참가자는 `room_full` 을 받을 수 있다. 호스트는 방을 잠가 새 참가를 막는다 |
+| 경로상 관측자가 있다 | TCP 평문이라 경로상 관측자가 `room_id`, `peer_token`, 양쪽의 로컬·공인 엔드포인트를 읽는다 | **방 탈취.** 호스트의 `peer_token` 을 읽은 관측자는 호스트를 사칭해 자기 참가를 수락할 수 있다(4.6). 수락은 이 경로를 막지 못한다. 그리고 **내부망 주소 노출.** 로컬 후보는 사설 IP 와 포트다 |
 | `peer_token` 은 참가 안에서만 쓰는 인증 비밀이다 | 참가 시 발급하고 그 참가가 끝나면 버린다. 프로세스 밖으로 내보내지 않는다 ([`architecture.md`](architecture.md) 3.5 기동 입력) | 평문 경로에서 새는 것은 `room_id` 와 같다. **경로상 관측자에 대한 방어가 아니다.** 막는 것은 `room_id` 만 아는 제3자가 이미 참가한 피어를 사칭해 그 피어의 후보를 바꾸거나(4.4), 호스트를 사칭해 남의 자리를 지우는 것이다(4.6) |
 | 호출자 IP 를 그 TCP 연결에서 응답할 수 있는 주소로 본다 | 핸드셰이크를 마친 연결의 출발지다. 그 뒤에 NAT 나 프록시가 있어 여러 사용자가 한 주소로 보일 수 있고, 반대로 한 호출자가 여러 주소를 쓸 수 있다 | 6.4 속도 제한의 출발지별 예산이 이 가정 위에 선다. 주소가 많은 호출자에게는 효과가 그만큼 줄고, 주소를 공유하는 정상 사용자는 남의 예산 소진에 걸린다(6.4 속도 제한의 케이스 표 `row-12`) |
 | `client_nonce` 도 비밀이다 | 멱등성 키(2.4)이지만, 그 값을 아는 누구든 같은 요청을 다시 보내 **같은 응답**을 받는다. 응답에는 `peer_token` 이 들어 있다(4.2, 4.3) | 경로상 관측자는 토큰을 이미 읽으므로 새 능력은 아니다. 다만 클라이언트가 nonce 를 로그나 화면에 남기면 토큰을 남긴 것과 같다. **`room_id` 와 같은 등급으로 다룬다** |
@@ -169,7 +169,7 @@ CSPRNG 가 값을 내지 못하면 요청을 보내지 않고 그 시도를 `CON
 | 참가자 풀 | `10.100.0.2` 부터 `10.100.0.(MAX_PEERS)` 까지. `MAX_PEERS` 가 5 이므로 풀은 `10.100.0.2` 부터 `10.100.0.5` 까지 넷이다 |
 | 배정 순서 | 풀을 낮은 주소부터 순회하며 `VIP#<ip>` 항목을 조건부 쓰기로 선점한다(6.3). 실패하면 다음 주소. 풀이 끝나면 `room_full` |
 | 시도 상한 | 풀 크기. 풀을 한 바퀴 돌면 끝난다. 무한히 돌지 않는다 |
-| 회수 | 둘이다. 호스트가 4.6 `host_report` 로 그 피어의 이탈을 알리면 `PEER#` 와 `VIP#` 를 함께 지운다. 후보를 한 번도 등록하지 않은 채 `JOIN_REGISTER_GRACE_S` 가 지난 참가자는 서버가 같은 요청을 처리하면서 지운다(4.6). 방이 만료되면 남은 항목이 TTL 로 삭제된다(6.5) |
+| 회수 | 셋이다. 호스트가 4.6 `host_report` 로 그 피어의 이탈을 알리거나 그 참가를 거절하면 `PEER#` 와 `VIP#` 를 함께 지운다. 후보를 한 번도 등록하지 않은 채 `JOIN_REGISTER_GRACE_S` 가 지난 참가자는 서버가 같은 요청을 처리하면서 지운다(4.6). 방이 만료되면 남은 항목이 TTL 로 삭제된다(6.5) |
 
 **회수한 주소는 다음 `join_room` 새 참가가 바로 쓴다.** 되돌아올 자리를 비워 두지 않는다.
 재참가가 없으므로(4.3) 그 주소를 원래 쓰던 피어가 다시 요구하는 경로 자체가 없다.
@@ -178,6 +178,8 @@ CSPRNG 가 값을 내지 못하면 요청을 보내지 않고 그 시도를 `CON
 알린다(4.6). 서버 회수는 이 조건을 따로 보지 않는다. 후보가 없는 피어는 호스트가 확인할 수
 없어(4.6 처리 순서의 3번) 터널 세션이 생긴 적이 없다. 아직 살아 있는 세션의 주소를 회수하면 클라이언트의 라우팅 표 한 칸을 두 세션이
 요구하게 된다([`protocol.md`](protocol.md) 8.5 송신 측 검증).
+
+**거절은 그 쌍의 `PAIR#` 가 없을 때만 지운다(4.6).** 호스트는 준비 완료를 본 뒤에야 펀치를 시작하므로(8.4) `PAIR#` 가 없는 쌍에는 터널 세션이 생긴 적이 없다.
 
 `MAX_PEERS` 를 올리면 풀이 그만큼 늘고 다른 것은 바뀌지 않는다. 6인 이상은 `spec.md`
 스트레치 목표다.
@@ -488,6 +490,7 @@ Connection: close\r\n
 | `room_expired` | 410 | 방이 있으나 만료 시각이 지났다(5.1) | 같음 |
 | `room_full` | 409 | 참가자 풀의 주소가 전부 선점됐다(2.5) | 같음 |
 | `name_taken` | 409 | 방에 같은 이름(2.7, 대소문자 무시)의 피어가 있다 | 같음 |
+| `room_locked` | 409 | 호스트가 방을 잠갔다(4.3) | 같음 |
 | `unauthorized` | 403 | `peer_token` 이 그 `peer_id` 의 것이 아니다 | 같음 |
 | `rate_limited` | 429 | 6.4 속도 제한의 출발지별 예산 소진 | 같음. 클라이언트가 스스로 기다렸다 다시 하지 않는다. 사람이 다시 시작한다. `host_report` 만 예외다(4.6) |
 | `internal` | 500 | 저장소 오류, 재추첨 상한 도달 | **일시 오류다.** 8.3 오류 분류와 재시도의 규칙을 따른다 |
@@ -578,7 +581,13 @@ Connection: close\r\n
 같은 이름의 두 참가가 동시에 오면 조건부 쓰기 하나만 성공한다(6.3). 이름이 겹치면 풀의 다음 주소로
 넘어가지 않는다. 주소를 바꿔도 이름은 그대로 겹친다.
 
-**오류.** `room_not_found`, `room_expired`, `room_full`, `name_taken`. 공통 넷(4.1)은 따로 적지 않는다.
+**잠긴 방의 새 참가는 `room_locked` 다.** 자리를 선점하지 않고 풀을 돌지 않는다. 같은 `client_nonce` 의 재시도는 위 멱등성대로
+처음 발급한 것을 준다. 잠기기 전에 성립한 참가다. 판정은 두 자리다. 사전 읽기의 `ROOM` 과 트랜잭션의 `ROOM` ConditionCheck 다(6.3).
+만료가 잠금보다 먼저다. 잠긴 채 만료된 방은 `room_expired` 다.
+
+> **왜 ConditionCheck 에도 넣나.** 사전 읽기와 쓰기 사이에 호스트가 방을 잠그면, 사전 읽기만 본 참가가 잠긴 방에 들어온다.
+
+**오류.** `room_not_found`, `room_expired`, `room_full`, `name_taken`, `room_locked`. 공통 넷(4.1)은 따로 적지 않는다.
 
 ### 4.4 register_candidate
 
@@ -751,15 +760,19 @@ Connection: close\r\n
 
 ### 4.6 host_report
 
-**호스트만 부른다.** 하나의 요청이 셋을 한다. 방의 임대를 갱신하고, 끝난 세션의 자리를
-회수하고, 아직 확인하지 않은 쌍을 준비 완료로 기록한다. 응답은 호스트가 알아야 할 방의
+**호스트만 부른다.** 하나의 요청이 넷을 한다. 방의 임대와 잠금 상태를 쓰고, 끝난 세션과 거절한 참가의 자리를
+회수하고, 호스트가 수락한 쌍을 준비 완료로 기록한다. 응답은 호스트가 알아야 할 방의
 현재 상태다.
 
-> **왜 하나로 묶나.** 셋 다 호스트가 주기적으로 제어 평면에 말하는 것이다. 나누면 같은 인증과
-> 같은 속도 제한 예산을 세 벌 두고, 세 요청의 순서가 어긋나는 경우를 따로 다뤄야 한다.
+> **왜 하나로 묶나.** 넷 다 호스트가 주기적으로 제어 평면에 말하는 것이다. 나누면 같은 인증과
+> 같은 속도 제한 예산을 여러 벌 두고, 요청끼리의 순서가 어긋나는 경우를 따로 다뤄야 한다.
 
 **간격.** 빈 자리가 있으면 `HOST_REPORT_OPEN_S`(5초), 정원이 찼으면 `HOST_REPORT_FULL_S`(30초)
-마다 부른다. 판정은 직전 응답의 `peers` 길이로 한다.
+마다 부른다. 판정은 직전 응답의 `peers` 길이로 한다. 정원이 찼어도 직전 응답에 `ready` 가 거짓인 피어가 있거나 아직
+보고하지 못한 `departed`, 수락, 거절이 있으면 `HOST_REPORT_OPEN_S` 다.
+
+> **왜.** 마지막 자리를 채운 참가를 수락한 보고가 한 번 실패하면 다음 기회가 30초 뒤다. 승인 창의 계산
+> ([ADR 0043](decisions/0043-방-참가-통제.md))이 그 지연을 5초로 본다.
 
 **세션이 끝나면 다음 주기를 기다리지 않고 바로 한 번 부른다.** 그 호출의 `departed` 에 끝난
 피어를 담는다. 미결 요청이 있으면 그 응답을 받은 직후에 부른다. 한 번에 하나라는 규칙
@@ -780,6 +793,23 @@ Connection: close\r\n
 > 준다. 플레이어 프로세스가 죽은 경우는 호스트도 유휴 타임아웃([`protocol.md`](protocol.md) 11장)이 지나야
 > 알므로 이 규칙이 줄이지 못한다.
 
+**수락과 거절.** 호스트는 응답의 `peers` 에서 `ready` 가 거짓인 피어를 참가 요청으로 사람에게 보인다. 사람이 수락한
+피어만 `confirm` 에 담는다([`spec.md`](spec.md) FR-17). 사람의 조작은 [`architecture.md`](architecture.md) 3.5 기동 입력이 갖는다.
+
+- **수락한 피어는 응답의 `confirmed` 에 나오거나 `peers` 에서 `ready` 가 참으로 보일 때까지 매 `confirm` 에 남는다.** 아래 처리
+  순서 3번은 후보가 아직 없는 쌍을 오류 없이 건너뛰므로, 한 번 담고 지우면 수락이 사라진다
+- **거절한 피어는 `reject` 에 담는다.** 보고하지 못한 `reject` 는 위 `departed` 와 같은 규칙으로 모아 두고 성공 응답에서 뺀다
+- **승인 창이 지나도록 답이 없는 피어는 호스트가 거절한다.** 창의 길이와 시작은 [`protocol.md`](protocol.md) 11장 타이머가 갖는다
+- **수락과 거절은 다음 주기를 기다리지 않고 바로 한 번 부른다.** 잠금 상태를 바꿀 때도 같다. 위 세션이 끝났을 때의 즉시 호출과
+  같은 규칙이다
+- **호스트는 잠금 상태를 들고 매 호출의 `lock` 에 담는다.** 방을 세울 때 거짓이다. 보고가 실패해도 다음 호출이 같은 상태를 다시
+  보낸다
+- 응답에서 사라진 피어는 수락 목록과 승인 창에서 지운다. 같은 `peer_id` 는 다시 오지 않는다(2.2)
+
+> **왜 서버가 아니라 호스트가 정하나.** 참가자가 호스트의 후보를 받는 문은 이미 `PAIR#` 이고, `PAIR#` 를 쓰는 것은 호스트의
+> `confirm` 뿐이다(4.5, 5.2). 그 `confirm` 을 사람의 수락에 묶으면 서버에 새 상태가 필요 없다. 근거와 버린 대안은
+> [ADR 0043](decisions/0043-방-참가-통제.md) 이다.
+
 **두 간격은 `ROOM_LEASE_S` 보다 작아야 한다.** 그래야 정상 호스트의 방이 임대 만료로 죽지
 않는다. 지금 값은 5·30 대 120 이다. 정원이 찬 방은 마지막 성공 뒤 연속 실패를 세 번까지 견딘다.
 네 번째 호출은 만료 시각에 닿고, 그 경계는 만료 쪽이다(5.1 방의 만료 판정). 값을 바꿀 때 이 여유를
@@ -794,6 +824,8 @@ Connection: close\r\n
 | `peer_token` | 16진수 32자 | 예 | |
 | `departed` | 배열 | 아니오 | 세션이 끝난 피어의 `peer_id`. 없으면 빈 배열이거나 생략. 길이 `MAX_PEERS - 1` 이하 |
 | `confirm` | 배열 | 아니오 | 준비 완료로 기록할 상대의 `peer_id`. 같은 제약 |
+| `reject` | 배열 | 아니오 | 호스트가 거절한 참가자의 `peer_id`. 같은 제약 |
+| `lock` | 불 | 아니오 | 방을 잠글지. 생략하면 거짓이다. 매 호출이 `ROOM` 의 잠금 상태를 이 값으로 쓴다 |
 
 **호출자 판정.** `peer_id` 가 `ROOM.host_peer_id` 와 같고 `peer_token` 이 그 피어의 것일
 때만 처리한다. 둘 중 하나라도 어긋나면 `unauthorized` 다.
@@ -815,13 +847,14 @@ Connection: close\r\n
 
 1. 호출자 판정. 어긋나면 `unauthorized` 로 끝난다
 2. `departed` 의 각 `peer_id` 에 대해 `PEER#` 와 그 피어의 `VIP#`, `NAME#`, 그 피어가 낀 `PAIR#`, 그
-   피어의 `NONCE#` 를 지운다(6.3). 이어서 서버 회수 대상도 `PEER#` 와 `VIP#`, `NAME#` 를 지운다. 대상은 아래
-   "서버 회수" 가 정한다. `departed` 에 든 피어는 서버 회수가 다시 판정하지 않는다. 그 피어의
-   회수는 호스트의 것이고 로그의 `by` 가 `host` 다
+   피어의 `NONCE#` 를 지운다(6.3). 이어서 `reject` 의 각 `peer_id` 에 대해 같은 항목을 지운다. 그 쌍의 `PAIR#` 가 있으면
+   그 피어의 항목을 하나도 지우지 않는다. 이어서 서버 회수 대상도 `PEER#` 와 `VIP#`, `NAME#` 를 지운다. 대상은 아래
+   "서버 회수" 가 정한다. `departed` 나 `reject` 에 든 피어는 서버 회수가 다시 판정하지 않는다. 그 피어의
+   회수는 호스트의 것이고 로그의 `by` 가 `host` 나 `reject` 다
 3. `confirm` 의 각 `peer_id` 에 대해, 그 피어와 호출자가 **둘 다 후보를 1개 이상** 갖고 있고
    그 쌍의 `PAIR#` 가 없으면 조건부 쓰기로 만든다. 항목에 `ready_at_*` 과
    `punch_delay_ms = PUNCH_DELAY_MS` 를 넣는다(6.3)
-4. `ROOM.expires_at_ms` 를 `now + ROOM_LEASE_S * 1000` 으로 갱신한다
+4. `ROOM.expires_at_ms` 를 `now + ROOM_LEASE_S * 1000` 으로 갱신하고 `ROOM.locked` 를 `lock` 으로 쓴다
 5. `Query(pk, ConsistentRead=true)` 로 읽어 응답을 만든다
 
 **서버 회수.** 1번에서 읽은 방의 피어 가운데 아래를 모두 만족하는 것이 대상이다.
@@ -873,15 +906,15 @@ Connection: close\r\n
 > 상한인데, 그 표가 적은 대로 송수신 제한이 연산별이라 실제로는 더 길 수 있다. 어느 쪽이든 위
 > `unauthorized` 경로로 끝난다.
 
-**호출자 자신의 `peer_id` 가 `departed` 나 `confirm` 에 있으면 그 원소를 건너뛴다.** 지우지도
+**호출자 자신의 `peer_id` 가 `departed`, `reject`, `confirm` 에 있으면 그 원소를 건너뛴다.** 지우지도
 쓰지도 않고 `released` 와 `confirmed` 에 담지 않는다. 그대로 처리하면 호스트가 자기 자리를 지우고,
 확인은 같은 항목에 ConditionCheck 둘을 넣어 DynamoDB 가 요청 전체를 거부한다.
 
 **5번의 다시 읽기에서 읽을 수 없는 `PEER#` 가 나오면 `internal` 이다.** 6.3 항목의 형 규칙이다.
 4번 갱신은 이미 끝났으므로 임대는 산다. 그 항목이 남아 있는 동안 호스트는 매 주기 `internal` 을
-받는다. `departed` 나 `confirm` 의 대상이 읽을 수 없는 `PEER#` 일 때와 호출자의 `PEER#` 를 읽을 수
-없을 때도 `internal` 이다. 예외는 `departed` 대상의 `client_nonce` 하나다. 그것만 읽을 수 없으면
-6.3 항목의 회수 행대로 `NONCE#` 만 빼고 지운다.
+받는다. `departed`, `reject`, `confirm` 의 대상이 읽을 수 없는 `PEER#` 일 때와 호출자의 `PEER#` 를 읽을 수
+없을 때도 `internal` 이다. 예외는 `departed` 와 `reject` 대상의 `client_nonce` 하나다. 그것만 읽을 수 없으면
+6.3 항목의 회수 행과 거절 행대로 `NONCE#` 만 빼고 지운다.
 
 **회수가 지우는 `NAME#` 는 `peer_id` 로 찾는다.** 1번에서 읽은 방 항목 가운데 `NAME#` 이고 `peer_id`
 가 대상인 것을 모두 지운다. 하나도 없으면 `NAME#` 없이 지운다.
@@ -889,8 +922,14 @@ Connection: close\r\n
 > **왜 `PEER#` 의 `name` 으로 찾지 않나.** 그 값을 읽을 수 없으면 `NAME#` 를 남긴 채 `PEER#` 만
 > 지우게 되고, 남은 `NAME#` 는 갱신이 `ttl` 을 계속 밀어 방이 끝날 때까지 그 이름을 막는다.
 
-**2번이 3번보다 먼저다.** 같은 요청에 `departed` 와 `confirm` 이 같은 `peer_id` 를 담으면
+**2번이 3번보다 먼저다.** 같은 요청에 `departed` 나 `reject` 와 `confirm` 이 같은 `peer_id` 를 담으면
 회수가 이긴다. 끝난 세션을 준비 완료로 기록하면 그 자리가 다시 찬다.
+
+**거절은 `PAIR#` 가 있는 피어를 지우지 않는다.** 지우지 않은 피어는 `released` 에 담지 않는다. 오류도 아니다. 판정은 저장소
+조건으로 한다(6.3).
+
+> **왜.** `PAIR#` 가 있으면 호스트가 펀치를 시작했고 터널이 살아 있을 수 있다. 그 자리를 지우면 같은 가상 IP 가 다음 참가자에게
+> 다시 배정된다(2.5). 수락한 피어를 내보내는 강퇴는 범위 밖이다. 그 피어의 자리는 세션이 끝난 뒤 `departed` 로 돌려준다.
 
 **4번이 5번보다 먼저다.** 응답의 `expires_in_s` 가 갱신 뒤의 값이어야 호스트가 자기 임대를
 바로 읽는다.
@@ -914,7 +953,8 @@ Connection: close\r\n
 **멱등성.** `client_nonce` 를 쓰지 않는다. 같은 요청을 두 번 보내면 두 번째의 `released` 와
 `confirmed` 가 비고 저장소 상태가 같다. 갱신은 그때의 `now` 를 쓰므로 임대만 더 밀린다. 서버
 회수도 그때의 `now` 로 판정하므로, 두 요청 사이에 유예가 지난 피어가 있으면 두 번째가 그것을
-지운다. 멱등성이 보장하는 것은 같은 `departed` 와 `confirm` 이 두 번 적용되지 않는 것이다.
+지운다. 멱등성이 보장하는 것은 같은 `departed`, `reject`, `confirm` 이 두 번 적용되지 않는 것이다. `lock` 은 상태를 쓰므로 두 번
+써도 같다.
 
 **오류.** `room_not_found`, `room_expired`, `unauthorized`. 공통 넷(4.1)은 따로 적지 않는다.
 
@@ -1022,7 +1062,7 @@ Connection: close\r\n
 | 연산 | `open` | `expired` | (없음) |
 |------|--------|-----------|--------|
 | `create_room` | 같은 nonce 면 기존 방(4.2) | 같은 nonce 면 `room_expired`(4.2) | 생성 |
-| `join_room` | 선점 시도. 빈 주소가 없으면 `room_full` | `room_expired` | `room_not_found` |
+| `join_room` | 선점 시도. 잠겼으면 `room_locked`, 빈 주소가 없으면 `room_full` | `room_expired` | `room_not_found` |
 | `register_candidate` | 저장 | `room_expired` | `room_not_found` |
 | `get_peers` | 쌍별 준비 여부를 담아 응답 | `room_expired` | `room_not_found` |
 | `host_report` | 회수·확인·갱신 | `room_expired`. 갱신하지 않는다 | `room_not_found` |
@@ -1072,10 +1112,10 @@ Connection: close\r\n
 (없음) --create_room / join_room--> joined --register_candidate--> registered
    ^  ^                               |                                |
    |  +-- 서버 회수 (유예 경과) -------+                                |
-   +------------------ host_report 의 departed (자리 회수) -------------+
+   +------------ host_report 의 departed, reject (자리 회수) -----------+
 ```
 
-**피어를 지우는 것은 둘이다.** 호스트의 통지와, 후보 없이 `JOIN_REGISTER_GRACE_S` 가 지난
+**피어를 지우는 것은 셋이다.** 호스트의 통지, 호스트의 거절, 후보 없이 `JOIN_REGISTER_GRACE_S` 가 지난
 참가자의 서버 회수(4.6)다. 그 밖에는 방과 함께 사라진다.
 
 > **왜.** `leave_room` 을 두지 않는 이유는 4장 머리에 있다. 나가는 본인은 자기 세션이 호스트
@@ -1135,7 +1175,7 @@ Connection: close\r\n
 
 | `sk` | 속성 | 뜻 |
 |------|------|-----|
-| `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `ttl` | 방. 처음 `expires_at_ms` 는 `create_room` 의 `now + ROOM_LEASE_S * 1000` 이고 `host_report` 가 민다(4.6) |
+| `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `locked`, `ttl` | 방. 처음 `expires_at_ms` 는 `create_room` 의 `now + ROOM_LEASE_S * 1000` 이고 `host_report` 가 민다(4.6). `locked` 는 불이고 `host_report` 가 쓴다. `create_room` 은 쓰지 않는다 |
 | `PAIR#<lo>-<hi>` | `ready_at_wall_ms`, `ready_at_mono_ns`, `ready_boot_id`, `punch_delay_ms`, `ttl` | 쌍의 준비 완료. `lo` 와 `hi` 는 두 `peer_id` 를 수의 오름차순으로 놓고 10진수로 적는다. `9` 가 `10` 보다 앞이다. 7.4 시계가 세 값을 쓴다 |
 | `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates`(리스트), `client_nonce`, `joined_at_ms`, `ttl` | 피어. `peer_id` 는 `sk` 에서 10진수로 적는다. `peer_token` 은 원문이다(2.3). `name` 은 등록한 그대로다(2.7). `candidates` 는 첫 `register_candidate` 전에는 쓰지 않는다 |
 | `VIP#<virtual_ip>` | `peer_id`, `ttl` | 가상 IP 선점 표식. `<virtual_ip>` 는 점 십진 |
@@ -1154,12 +1194,13 @@ Connection: close\r\n
 | 연산 | 쓰기 | 조건 |
 |------|------|------|
 | `create_room` | 트랜잭션: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<호스트 이름 키>` put, `NONCE#` put | **다섯 put 전부 `attribute_not_exists(pk)`** 다. `ROOM` 실패는 `room_id` 충돌 → 재추첨(2.1). `NONCE#` 실패는 동시에 같은 nonce 가 들어온 것이므로 다시 읽어 그 결과를 돌려준다. `PEER#`·`VIP#`·`NAME#` 는 `ROOM` 이 없으면 있을 수 없으므로 실패가 나면 저장소가 앞선 방의 항목을 일부만 지운 상태다. 그때는 `internal` 이고 재추첨하지 않는다 |
-| `join_room` 새 참가 | 풀의 주소마다 트랜잭션: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<이름 키>` put, `PEER#<peer_id>` put, `NONCE#` put | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표 |
+| `join_room` 새 참가 | 풀의 주소마다 트랜잭션: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<이름 키>` put, `PEER#<peer_id>` put, `NONCE#` put | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표 |
 | `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 경우다(4.6 서버 회수) |
 | `host_report` 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, 그 피어가 낀 `PAIR#` delete, `NONCE#<그 피어의 client_nonce>` delete | **`PEER#` 에만 `attribute_exists(pk)` 를 건다.** 그 조건이 실패하면 이미 없던 대상이고 `released` 에 담지 않는다(4.6). 나머지는 조건 없는 delete 다. 확인 전에 나간 피어는 `PAIR#` 가 아예 없고, 조건을 걸면 그 회수가 통째로 취소된다. `client_nonce` 를 읽을 수 없으면 `NONCE#` 만 빼고 지운다 |
+| `host_report` 거절 | 대상마다 트랜잭션: `PAIR#<lo>-<hi>` **ConditionCheck**, 그리고 위 회수와 같은 delete 넷(`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | ConditionCheck 는 `attribute_not_exists(pk)` 다. **`PEER#` 에는 `attribute_exists(pk)` 를 건다.** 어느 조건이든 실패하면 지우지 않고 `released` 에 담지 않는다. 오류가 아니다(4.6). `PAIR#` 가 없으므로 그것을 지우지 않는다. `client_nonce` 를 읽을 수 없으면 위 회수처럼 `NONCE#` 만 뺀다 |
 | `host_report` 서버 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, `NONCE#<그 피어의 client_nonce>` delete | `PEER#` 에 `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff`. `:cutoff` 는 `now - JOIN_REGISTER_GRACE_S * 1000` 이다. 조건이 실패하면 그 사이 등록했거나 이미 없는 것이므로 `released` 에 담지 않는다. 후보가 없던 피어는 `PAIR#` 가 있을 수 없으므로 지우지 않는다 |
 | `host_report` 확인 | 쌍마다 트랜잭션: `PEER#<호스트>` **ConditionCheck**, `PEER#<상대>` **ConditionCheck**, `PAIR#<lo>-<hi>` put | 두 ConditionCheck 는 각각 `attribute_exists(pk) AND size(candidates) > :zero` 다. put 은 `attribute_not_exists(pk)`. **양쪽 후보 조건을 저장소 조건으로 건다.** 읽고 나서 쓰기 전에 상대가 회수되거나 후보가 비워지는 경합이 있다. put 조건만 실패하면 이미 확인된 쌍이므로 오류가 아니다(4.6) |
-| `host_report` 갱신 | `ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`) 하나를 먼저 쓴다. 그것이 성공하면 그 방의 나머지 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. 트랜잭션으로 묶지 않는다 | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 실패는 `room_expired` 이고 나머지를 쓰지 않는다. **나머지 항목은 각각 `attribute_exists(pk)`** 다. 조건이 실패하면 그 사이 지워진 항목이므로 무시한다. 항목 목록은 이 요청의 첫 `Query` 결과에서 2번이 지운 항목을 뺀 것이다 |
+| `host_report` 갱신 | `ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`) 하나를 먼저 쓴다. 그것이 성공하면 그 방의 나머지 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. 트랜잭션으로 묶지 않는다 | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 실패는 `room_expired` 이고 나머지를 쓰지 않는다. **나머지 항목은 각각 `attribute_exists(pk)`** 다. 조건이 실패하면 그 사이 지워진 항목이므로 무시한다. 항목 목록은 이 요청의 첫 `Query` 결과에서 2번이 지운 항목을 뺀 것이다 |
 
 **트랜잭션이 취소되면 취소 사유를 항목별로 읽고 아래 우선순위로 판정한다.**
 `TransactionCanceledException` 의 `CancellationReasons` 는 트랜잭션에 넣은 항목과 **같은
@@ -1170,7 +1211,7 @@ Connection: close\r\n
 | 순서 | 실패한 조건 | 동작 |
 |:----:|-------------|------|
 | 1 | `NONCE#` | **다른 사유가 무엇이든** 같은 nonce 의 요청이 먼저 성립한 것이다. `NONCE#` 를 다시 읽어 그 `room_id`·`peer_id` 로 방을 `Query` 하고 같은 응답을 돌려준다. 그 방이 만료됐으면 `room_expired` 다(4.2). `room_full` 이나 재추첨으로 가지 않는다. **다시 읽은 `room_id` 가 요청의 방과 다르면 `bad_request`** 다. nonce 를 다른 방에 재사용한 것이고, 사전 읽기 경로가 같은 입력에 내는 답과 같아야 한다 |
-| 2 | `ROOM` ConditionCheck (`join_room`) | 방을 다시 읽는다. 없으면 `room_not_found`, 있으면 `room_expired`. 다음 주소로 넘어가지 않는다 |
+| 2 | `ROOM` ConditionCheck (`join_room`) | 방을 다시 읽는다. 없으면 `room_not_found`, 만료됐으면 `room_expired`, 잠겼으면 `room_locked` 다. 만료되지도 잠기지도 않았으면 그 사이 잠금이 풀린 것이고 `internal` 이다. 클라이언트가 같은 `client_nonce` 로 다시 시도한다(8.3). 다음 주소로 넘어가지 않는다 |
 | 3 | `NAME#` (`join_room`) | `name_taken`. 다음 주소로 넘어가지 않는다(4.3) |
 | 4 | `VIP#` | 다음 주소. 풀이 끝나면 `room_full` |
 | 5 | `PEER#` | `peer_id` 재추첨. 상한은 `MAX_PEER_ID_ATTEMPTS` |
@@ -1213,20 +1254,21 @@ Connection: close\r\n
 | 연산 | 읽기 |
 |------|------|
 | `create_room` | `NONCE#` GetItem (멱등성). 있으면 그 `room_id` 로 `Query` 해 같은 응답을 조립 |
-| `join_room` 새 참가 | `NONCE#` GetItem → 있으면 저장된 `room_id` 가 요청과 같아야 한다(다르면 `bad_request`. nonce 를 다른 방에 재사용한 것이다) → 없으면 `ROOM` GetItem (만료·존재) → 트랜잭션 |
+| `join_room` 새 참가 | `NONCE#` GetItem → 있으면 저장된 `room_id` 가 요청과 같아야 한다(다르면 `bad_request`. nonce 를 다른 방에 재사용한 것이다) → 없으면 `ROOM` GetItem (존재·만료·잠금) → 트랜잭션 |
 | `register_candidate` | `Query(pk)` 로 `ROOM` 과 `PEER#` 전부 (만료·토큰 검사) → `PEER#` update |
 | `get_peers` | `Query(pk)` 한 번. `ROOM` 과 `PEER#` 와 `PAIR#` 전부가 나온다. 토큰 검사도 그 결과로 한다 |
 | `host_report` | `Query(pk)` 로 만료·호출자 판정 → 회수·확인·갱신 쓰기 → **`Query(pk)` 를 다시 읽어** 응답을 조립 (4.6). 읽기가 두 번인 이유는 그 절에 있다 |
 
 **저장소가 돌려준 값의 형은 `store.py` 가 맞춰 넘긴다.** `boto3` 는 숫자를 `Decimal` 로
 돌려주므로 정수 속성은 `int` 로 바꾼다. 위 항목 표의 속성이 없거나 형이 다르면 판정 불가이고
-`internal` 이다. 예외는 셋이다.
+`internal` 이다. 예외는 넷이다.
 
+- `ROOM` 의 `locked` 는 없으면 거짓이다. 잠금 전에 만든 방과 한 번도 잠그지 않은 방이다
 - `PEER#` 의 `candidates` 는 없으면 빈 목록이다. 아직 후보를 등록하지 않은 피어(5.3 피어의
   `joined`)다. 4.6 서버 회수의 삭제 조건이 `attribute_not_exists(candidates)` 를 빈 것으로 보는
   것과 같다
 - 4.6 서버 회수의 판정은 요청을 끝내지 않고 그 피어만 건너뛴다
-- 4.6 `host_report` 의 `departed` 회수에서 대상의 `client_nonce` 만 읽을 수 없으면 `NONCE#` 만 빼고
+- 4.6 `host_report` 의 `departed` 회수와 `reject` 거절에서 대상의 `client_nonce` 만 읽을 수 없으면 `NONCE#` 만 빼고
   지운다
 
 방 파티션에서 위 항목 표에 없는 `sk` 가 나오면 판정 불가이고 `internal` 이다.
@@ -1242,8 +1284,8 @@ Connection: close\r\n
 
 > **왜.** `bad_request` 는 추측과 무관한 형식 오류이고, 성공을 세면 정상 폴링이 걸린다.
 
-**`room_full` 과 `name_taken` 도 세지 않는다.** 둘 다 맞는 방 코드를 낸 요청에만 나간다. 예산이 늦추려는
-것은 방 코드 추측이고 이 둘은 추측이 이미 끝난 뒤의 답이다. 방 코드를 아는 사람이 이 둘로 저장소
+**`room_full`, `name_taken`, `room_locked` 도 세지 않는다.** 셋 다 맞는 방 코드를 낸 요청에만 나간다. 예산이 늦추려는
+것은 방 코드 추측이고 이 셋은 추측이 이미 끝난 뒤의 답이다. 방 코드를 아는 사람이 이 셋으로 저장소
 쓰기 용량을 태우는 것은 1.2 신뢰 가정의 `create_room` 남용과 같은 종류이고 v1 이 받아들인다.
 `name_taken` 이 방에 그 이름이 있다는 것을 알려 주는 것도 받아들인다. 이름은 방 멤버에게 어차피
 보인다.
@@ -1537,7 +1579,7 @@ elapsed_since_ready_ms(pair):
 | `http.request` | `op`, `status`, `error`(성공이면 `-`), `src`, `ms` | 모든 연산 검증. **`peer_token`, 본문, `room_id` 를 싣지 않는다.** 방 코드가 로그에 남으면 로그 열람이 곧 방 탈취다 |
 | `room.created` | `peer_id`, `virtual_ip` | 가상 IP 배정 검증. `room_id` 는 싣지 않는다 |
 | `pair.ready` | `host_peer_id`, `peer_id` (쌍의 상대), `punch_delay_ms` | 준비 완료 1회 기록 검증. 쌍마다 **정확히 한 번** 나와야 한다. 방이 둘 이상인 로그에서 줄을 가르려면 두 `peer_id` 가 있어야 한다 |
-| `peer.released` | `peer_id`, `virtual_ip`, `by`(`host` 또는 `server`) | 자리 회수 검증 (4.6). 회수된 주소가 다시 `vip.claimed` 에 나오는 것으로 재배정을 본다. `by` 가 호스트 통지와 서버 회수를 가른다 |
+| `peer.released` | `peer_id`, `virtual_ip`, `by`(`host`, `reject`, `server` 가운데 하나) | 자리 회수 검증 (4.6). 회수된 주소가 다시 `vip.claimed` 에 나오는 것으로 재배정을 본다. `by` 가 호스트 통지, 호스트의 거절, 서버 회수를 가른다 |
 | `peer.reclaim_skipped` | `peer_id`, `reason` | 서버 회수가 판정할 수 없어 건너뛴 피어. `reason` 의 값은 4.6 서버 회수의 판정 순서 표가 정한다. `peer_id` 를 읽을 수 없으면 `-` 다. 수준은 `WARN` 이다 |
 | `room.renewed` | `host_peer_id`, `expires_in_s` | 임대 갱신 검증 (5.1). 호스트가 신호를 멈춘 뒤 이 줄이 끊기는 것을 본다 |
 | `vip.claimed` | `virtual_ip`, `peer_id` | 동시 참가 중복 배정 검증. `join_room` 의 선점에만 낸다. 호스트의 `10.100.0.1` 은 `room.created` 가 싣는다 |
@@ -1644,7 +1686,7 @@ allowance" 로 표시되는 것을 확인했다.
 | 부하 | 최악값 |
 |------|--------|
 | 정원 미만 방의 `host_report` 갱신 쓰기 | 플레이어 셋이면 항목 16개를 5초마다. 3.2 WCU/s |
-| 정원이 찬 방의 갱신 쓰기 | 항목 20개를 30초마다. 0.7 WCU/s |
+| 정원이 찬 방의 갱신 쓰기 | 항목 20개를 30초마다. 0.7 WCU/s. `ready` 가 거짓인 피어나 보고하지 않은 `departed`·수락·거절이 있으면 5초마다라 4 WCU/s 다(4.6 간격) |
 | `host_report` 의 읽기 | 호출마다 `Query` 둘(4.6). 방이 막 정원이 찼으면 20KB 라 회당 5 RCU, 호출당 10 RCU 다. 간격은 직전 응답으로 정하므로 그 호출이 5초 뒤일 수 있어 주기 호출만으로 최악 2 RCU/s 다. 세션이 끝날 때의 즉시 호출이 호출당 10 RCU 씩 더해진다 |
 | `get_peers` 로 폴링하는 플레이어 한 명 | 0.5초마다 `Query` 한 번. 항목 20개면 20KB 라 5 RCU, 10 RCU/s. 준비 완료까지만 돈다 |
 
@@ -1740,7 +1782,7 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
 | 결과 | 무엇 | 예 |
 |------|------|-----|
 | 성공 | `ok: true` 응답 | 연산 결과 |
-| 확정 오류 | `ok: false` 이고 `error` 가 일시 오류가 아님 | `room_not_found`, `room_full`, `name_taken`, `unauthorized`, `bad_request`, `rate_limited` |
+| 확정 오류 | `ok: false` 이고 `error` 가 일시 오류가 아님 | `room_not_found`, `room_full`, `name_taken`, `room_locked`, `unauthorized`, `bad_request`, `rate_limited` |
 | 일시 오류 | 전송 오류(3.5), `internal`, `unavailable` | connect 타임아웃, 500, 503 |
 
 **재시도를 판단하는 것은 `[loop]` 다.** `[control]` 은 한 번의 요청을 보내고 결과를 응답 큐에
@@ -1783,7 +1825,8 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
 7. 플레이어: get_peers 폴링. 그 쌍의 ready: true 이고 상대 후보가 1개 이상일 때까지 (4.5).
    **폴링 간격과 마감은 6번의 성공 응답을 받은 시점부터 센다** (protocol.md 11장)
    호스트: host_report 주기 호출. 응답의 peers 에서 ready: false 인 상대를 보면
-   다음 호출의 confirm 에 그 peer_id 를 넣는다. 양쪽 후보는 서버가 확인한다 (4.6 처리 순서 3번).
+   참가 요청으로 사람에게 보인다. 사람이 수락한 상대만 다음 호출의 confirm 에 넣는다
+   (4.6 수락과 거절). 양쪽 후보는 서버가 확인한다 (4.6 처리 순서 3번).
    get_peers 를 부르지 않는다
 8. 받은 후보에 10.1 위생을 다시 적용한다. 자신의 peer_id 가 보이면 CONTROL_PLANE_EXCHANGE_FAILED
 9. max(0, punch_delay_ms - elapsed_since_ready_ms) 뒤 펀치 (protocol.md 10.2)

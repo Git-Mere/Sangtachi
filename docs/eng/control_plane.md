@@ -58,8 +58,8 @@ report has to state this limit next to the tunnel-side limit.
 | Assumption | Content | Consequence |
 |------|------|------|
 | The server is trusted | The client uses the peer candidates and virtual IP returned by the server without verification. Candidate hygiene (`protocol.md` 10.1 Candidate Collection and Hygiene) is applied separately by the client, but that is a format check, not an authenticity check | A malicious server can insert arbitrary candidates and use the client as a **reflector** that sends packets to a third party every 200ms. The upper bound on that reflection is stated by `protocol.md` section 2 Security Model. Read "Inserting a reflection candidate" below with this row |
-| `room_id` is the only secret | Joining a room needs only a `room_id`. The host passes it to the participant over another channel | Any caller who knows the `room_id` can join as the second peer, receive candidates, and become the game peer. This is **room hijacking.** The real participant then receives `room_full` |
-| An on-path observer exists | The path is plaintext TCP, so an on-path observer reads `room_id`, `peer_token`, and both sides' local and public endpoints | Room hijacking as above, plus **internal network address exposure.** Local candidates are private IPs and ports |
+| `room_id` is the only secret | Joining a room needs only a `room_id`. The host passes it to the participant over another channel | Any caller who knows the `room_id` can join, take a seat, and raise a join request to the host. Before the host accepts, it does not receive the host's candidates and does not become the game peer (4.6 Accept and Reject). The seat stays taken until the host rejects or the approval window passes, and meanwhile the real participant can receive `room_full`. The host locks the room to stop new joins |
+| An on-path observer exists | The path is plaintext TCP, so an on-path observer reads `room_id`, `peer_token`, and both sides' local and public endpoints | **Room hijacking.** An observer who reads the host's `peer_token` can impersonate the host and accept its own join (4.6). Acceptance does not close this path. Plus **internal network address exposure.** Local candidates are private IPs and ports |
 | `peer_token` is an authentication secret used only within one join | It is issued at join time and discarded when that join ends. It is never written outside the process ([`architecture.md`](architecture.md) 3.5 Startup Inputs) | On a plaintext path it leaks the same way `room_id` does. **It is not a defense against an on-path observer.** What it blocks is a third party who knows only the `room_id` impersonating an already joined peer and changing that peer's candidates (4.4), or impersonating the host and deleting someone else's slot (4.6) |
 | The caller IP is treated as an address that can be answered on that TCP connection | It is the source of a connection that completed the handshake. A NAT or proxy may sit behind it so that many users appear as one address, and conversely one caller may use many addresses | The per-source budget in 6.4 Rate Limit stands on this assumption. Against a caller with many addresses the effect shrinks accordingly, and legitimate users who share an address get caught by someone else's exhausted budget (6.4 Rate Limit case table `row-12`) |
 | `client_nonce` is also a secret | It is an idempotency key (2.4), but anyone who knows the value can resend the same request and get **the same response.** The response carries a `peer_token` (4.2, 4.3) | An on-path observer already reads the token, so this is not a new capability. But if the client leaves the nonce in a log or on screen, that is the same as leaving the token. **Treat it at the same grade as `room_id`** |
@@ -195,7 +195,7 @@ with `CONTROL_PLANE_EXCHANGE_FAILED`. It does not substitute a fixed value or a 
 | Participant pool | From `10.100.0.2` to `10.100.0.(MAX_PEERS)`. `MAX_PEERS` is 5, so the pool is the four addresses `10.100.0.2` through `10.100.0.5` |
 | Assignment order | Walk the pool from the lowest address and claim the `VIP#<ip>` item with a conditional write (6.3). On failure, move to the next address. When the pool is exhausted, `room_full` |
 | Attempt cap | The pool size. One pass over the pool and it ends. It does not loop forever |
-| Reclaim | Two ways. When the host reports that peer's departure with 4.6 `host_report`, the `PEER#` and `VIP#` items are deleted together. A participant that never registered a candidate and whose `JOIN_REGISTER_GRACE_S` has passed is deleted by the server while it processes the same request (4.6). When the room expires, the remaining items are deleted by TTL (6.5) |
+| Reclaim | Three ways. When the host reports that peer's departure or rejects its join with 4.6 `host_report`, the `PEER#` and `VIP#` items are deleted together. A participant that never registered a candidate and whose `JOIN_REGISTER_GRACE_S` has passed is deleted by the server while it processes the same request (4.6). When the room expires, the remaining items are deleted by TTL (6.5) |
 
 **A reclaimed address is used by the next `join_room` new join right away.** No slot is held open
 for a return. There is no rejoin (4.3), so there is no path by which the peer that used that
@@ -207,6 +207,9 @@ separately. The host cannot confirm a peer with no candidates (step 3 of the 4.6
 so no tunnel session ever existed for it. Reclaiming the address of a session that is still
 alive makes two sessions claim one row of the client routing table
 ([`protocol.md`](protocol.md) 8.5 Transmit-Side Validation).
+
+**A reject deletes only when the pair has no `PAIR#` (4.6).** The host starts punching only after it sees the ready state (8.4), so a
+pair without `PAIR#` never had a tunnel session.
 
 Raising `MAX_PEERS` grows the pool by that much and nothing else changes. Six or more
 participants is a `spec.md`
@@ -561,6 +564,7 @@ humans and its content is not pinned. **Do not put the request body or tokens in
 | `room_expired` | 410 | The room exists but its expiry time has passed (5.1) | Same |
 | `room_full` | 409 | Every address in the participant pool is already claimed (2.5) | Same |
 | `name_taken` | 409 | The room has a peer with the same name (2.7, ignoring case) | Same |
+| `room_locked` | 409 | The host locked the room (4.3) | Same |
 | `unauthorized` | 403 | `peer_token` does not belong to that `peer_id` | Same |
 | `rate_limited` | 429 | The per-source budget of 6.4 Rate Limit is exhausted | Same. The client does not wait and retry on its own. A person restarts it. Only `host_report` is the exception (4.6) |
 | `internal` | 500 | Storage error, redraw cap reached | **Transient error.** Follow the rules of 8.3 Error Classification and Retry |
@@ -663,7 +667,15 @@ room's names with a prior read. If two joins with the same name come at the same
 conditional write succeeds (6.3). A name collision does not move to the next address in the pool.
 Changing the address leaves the name colliding just the same.
 
-**Errors.** `room_not_found`, `room_expired`, `room_full`, `name_taken`. The common four (4.1) are not
+**A new join into a locked room is `room_locked`.** It does not claim a seat and does not walk the pool. A retry with the same
+`client_nonce` gets what was first issued, following the idempotency above. That join was made before the lock. The decision is
+made in two places: the `ROOM` of the prior read and the `ROOM` ConditionCheck of the transaction (6.3). Expiry comes before the lock.
+A room that expired while locked is `room_expired`.
+
+> **Why put it in the ConditionCheck too.** If the host locks the room between the prior read and the write, a join that saw only
+> the prior read would enter a locked room.
+
+**Errors.** `room_not_found`, `room_expired`, `room_full`, `name_taken`, `room_locked`. The common four (4.1) are not
 listed separately.
 
 ### 4.4 register_candidate
@@ -853,18 +865,22 @@ separately.
 
 ### 4.6 host_report
 
-**Called only by the host.** One request does three things. It renews the room lease, reclaims
-the slots of ended sessions, and writes the ready state of pairs that are not confirmed yet. The
+**Called only by the host.** One request does four things. It writes the room lease and lock state, reclaims
+the slots of ended sessions and rejected joins, and writes the ready state of pairs the host accepted. The
 response is the current room state the host has to know.
 
-> **Why one request.** All three are things the host says to the control plane periodically.
-> Splitting them would mean three copies of the same authentication and the same rate limit
-> budget, and the cases where the three requests arrive out of order would have to be handled
+> **Why one request.** All four are things the host says to the control plane periodically.
+> Splitting them would mean several copies of the same authentication and the same rate limit
+> budget, and the cases where the requests arrive out of order would have to be handled
 > separately.
 
 **Interval.** While a slot is open, call it every `HOST_REPORT_OPEN_S` (5 seconds); once the room
 is full, every `HOST_REPORT_FULL_S` (30 seconds). The decision uses the `peers` length of the
-previous response.
+previous response. Even when full, it is `HOST_REPORT_OPEN_S` while the previous response has a peer with `ready` false or a
+`departed`, accept, or reject is not yet reported.
+
+> **Why.** If the report accepting the join that filled the last seat fails once, the next chance is 30 seconds later. The
+> approval window calculation ([ADR 0043](decisions/0043-room-admission-control.md)) counts that delay as 5 seconds.
 
 **When a session ends, call it once right away without waiting for the next cycle.** The `departed`
 of that call carries the ended peer. If a request is outstanding, call it right after that response
@@ -887,6 +903,27 @@ call.
 > host too learns of it only after the idle timeout ([`protocol.md`](protocol.md) section 11), so
 > this rule does not shrink that case.
 
+**Accept and reject.** The host shows a person each peer in the response's `peers` whose `ready` is false, as a join request. Only
+peers the person accepted go into `confirm` ([`spec.md`](spec.md) FR-17). The human controls are owned by [`architecture.md`](architecture.md) 3.5 Startup Inputs.
+
+- **An accepted peer stays in every `confirm` until it appears in the response's `confirmed` or is seen in `peers` with `ready` true.**
+  Step 3 of the processing order below skips a pair without candidates yet, without an error, so putting it in once and dropping it
+  would lose the acceptance
+- **A rejected peer goes into `reject`.** An unreported `reject` is kept with the same rule as `departed` above and removed on a success
+  response
+- **The host rejects a peer left unanswered past the approval window.** [`protocol.md`](protocol.md) Chapter 11 Timers owns the
+  window's length and start
+- **An accept or reject calls once right away without waiting for the next cycle.** Changing the lock state does too. This is the same
+  rule as the immediate call when a session ends above
+- **The host holds the lock state and carries it in the `lock` of every call.** It is false when the room is set up. If a report fails,
+  the next call sends the same state again
+- A peer that disappears from the response is removed from the accept list and the approval window. The same `peer_id` does not come
+  back (2.2)
+
+> **Why the host decides, not the server.** The gate through which a participant receives the host's candidates is already `PAIR#`,
+> and only the host's `confirm` writes `PAIR#` (4.5, 5.2). Tying that `confirm` to a human acceptance needs no new state on the
+> server. The reasons and rejected alternatives are in [ADR 0043](decisions/0043-room-admission-control.md).
+
 **Both intervals have to be smaller than `ROOM_LEASE_S`.** Otherwise a healthy host's room dies of
 lease expiry. The current values are 5 and 30 against 120. A full room tolerates up to three
 consecutive failures after the last success. The fourth call reaches the expiry time, and that
@@ -901,6 +938,8 @@ boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin i
 | `peer_token` | 32-character hex | Yes | |
 | `departed` | array | No | The `peer_id`s whose sessions have ended. Absent means an empty array or omitted. Length at most `MAX_PEERS - 1` |
 | `confirm` | array | No | The `peer_id`s of the peers to write as ready. Same constraint |
+| `reject` | array | No | The `peer_id`s of participants the host rejected. Same constraint |
+| `lock` | bool | No | Whether to lock the room. Omitted means false. Every call writes the lock state of `ROOM` with this value |
 
 **Caller decision.** It is processed only when `peer_id` equals `ROOM.host_peer_id` and
 `peer_token` is that peer's token. If either does not match, it is `unauthorized`.
@@ -922,14 +961,15 @@ boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin i
 
 1. Caller decision. If it does not match, it ends with `unauthorized`
 2. For each `peer_id` in `departed`, delete the `PEER#`, that peer's `VIP#` and `NAME#`, the `PAIR#`
-   items that peer is part of, and that peer's `NONCE#` (6.3). Then delete the `PEER#`, `VIP#`, and
+   items that peer is part of, and that peer's `NONCE#` (6.3). Then, for each `peer_id` in `reject`, delete the same items. If the
+   pair's `PAIR#` exists, delete none of that peer's items. Then delete the `PEER#`, `VIP#`, and
    `NAME#` of the server reclaim targets too. "Server reclaim" below decides the targets. Server reclaim does not
-   decide again on a peer in `departed`. Reclaiming that peer belongs to the host, and `by` in the
-   log is `host`
+   decide again on a peer in `departed` or `reject`. Reclaiming that peer belongs to the host, and `by` in the
+   log is `host` or `reject`
 3. For each `peer_id` in `confirm`, if that peer and the caller **both have 1 or more candidates**
    and the `PAIR#` of that pair is absent, create it with a conditional write. The item carries
    `ready_at_*` and `punch_delay_ms = PUNCH_DELAY_MS` (6.3)
-4. Renew `ROOM.expires_at_ms` to `now + ROOM_LEASE_S * 1000`
+4. Renew `ROOM.expires_at_ms` to `now + ROOM_LEASE_S * 1000` and write `ROOM.locked` as `lock`
 5. Read with `Query(pk, ConsistentRead=true)` and build the response
 
 **Server reclaim.** The targets are the peers of the room read in step 1 that satisfy all of the
@@ -986,17 +1026,17 @@ Classification and Retry.
 > states, the send and receive limits are per operation, so in practice it can be longer. Either
 > way it ends on the `unauthorized` path above.
 
-**If the caller's own `peer_id` is in `departed` or `confirm`, that element is skipped.** It is
+**If the caller's own `peer_id` is in `departed`, `reject`, or `confirm`, that element is skipped.** It is
 neither deleted nor written, and it is not put into `released` or `confirmed`. Processing it as is
 would make the host delete its own slot, and a confirmation would put two ConditionChecks on the
 same item, so DynamoDB would reject the whole request.
 
 **If the re-read of step 5 finds an unreadable `PEER#`, it is `internal`.** This is the type rule of
 6.3 Items. The renewal of step 4 has already finished, so the lease lives. While that item remains,
-the host gets `internal` every cycle. It is also `internal` when the target of `departed` or
+the host gets `internal` every cycle. It is also `internal` when the target of `departed`, `reject`, or
 `confirm` is an unreadable `PEER#`, and when the caller's `PEER#` cannot be read. The one exception
-is the `client_nonce` of a `departed` target. If only that cannot be read, everything except
-`NONCE#` is deleted, per the reclaim row of 6.3 Items.
+is the `client_nonce` of a `departed` or `reject` target. If only that cannot be read, everything except
+`NONCE#` is deleted, per the reclaim and reject rows of 6.3 Items.
 
 **The `NAME#` that reclaim deletes is found by `peer_id`.** Among the room items read in step 1,
 every item that is a `NAME#` and whose `peer_id` is the target is deleted. If there is none, the
@@ -1006,8 +1046,15 @@ deletion goes ahead without a `NAME#`.
 > deleted while `NAME#` stays, and renewal would keep pushing the `ttl` of the remaining `NAME#`, so
 > it would block that name until the room ends.
 
-**Step 2 comes before step 3.** If one request carries the same `peer_id` in both `departed` and
+**Step 2 comes before step 3.** If one request carries the same `peer_id` in `departed` or `reject` and in
 `confirm`, the reclaim wins. Writing an ended session as ready would fill that slot again.
+
+**A reject does not delete a peer that has `PAIR#`.** A peer not deleted is not put into `released`. It is not an error either. The
+decision is a storage condition (6.3).
+
+> **Why.** If `PAIR#` exists, the host has started punching and a tunnel may be alive. Deleting that seat would reassign the same
+> virtual IP to the next participant (2.5). Kicking an accepted peer is out of scope. That peer's seat returns through `departed`
+> after its session ends.
 
 **Step 4 comes before step 5.** The `expires_in_s` of the response has to be the value after
 renewal so that the host reads its own lease right away.
@@ -1036,7 +1083,8 @@ of "Why 90 seconds" above, a normal client's retry finishes before the reclaim.
 second one's `released` and `confirmed` empty and the stored state the same. The renewal uses the
 `now` of that moment, so only the lease is pushed further. Server reclaim also decides with the
 `now` of that moment, so if a peer's grace passes between the two requests, the second one deletes
-it. What idempotency guarantees is that the same `departed` and `confirm` are not applied twice.
+it. What idempotency guarantees is that the same `departed`, `reject`, and `confirm` are not applied twice. `lock` writes a state, so
+writing it twice is the same.
 
 **Errors.** `room_not_found`, `room_expired`, `unauthorized`. The common four (4.1) are not listed
 separately.
@@ -1156,7 +1204,7 @@ receive the host's confirmation failing within a minute is not a control plane o
 | Operation | `open` | `expired` | (none) |
 |------|--------|-----------|--------|
 | `create_room` | Same nonce returns the existing room (4.2) | Same nonce gives `room_expired` (4.2) | Create |
-| `join_room` | Attempt claim. No free address gives `room_full` | `room_expired` | `room_not_found` |
+| `join_room` | Attempt claim. A locked room gives `room_locked`, no free address gives `room_full` | `room_expired` | `room_not_found` |
 | `register_candidate` | Store | `room_expired` | `room_not_found` |
 | `get_peers` | Respond with the ready state of each pair | `room_expired` | `room_not_found` |
 | `host_report` | Reclaim, confirm, renew | `room_expired`. No renewal | `room_not_found` |
@@ -1208,10 +1256,10 @@ It stays even if any peer registers candidates again. The basis is in 4.5 `get_p
 (none) --create_room / join_room--> joined --register_candidate--> registered
    ^  ^                                  |                             |
    |  +-- server reclaim (grace passed) -+                             |
-   +------------- the departed of host_report (slot reclaim) ----------+
+   +--------- the departed, reject of host_report (slot reclaim) ------+
 ```
 
-**Two things delete a peer.** The host's report, and the server reclaim (4.6) of a participant
+**Three things delete a peer.** The host's report, the host's reject, and the server reclaim (4.6) of a participant
 whose `JOIN_REGISTER_GRACE_S` has passed with no candidates. Otherwise peers disappear together with
 the room.
 
@@ -1274,7 +1322,7 @@ count is at most `1 + MAX_PEERS × 3 + (MAX_PEERS - 1)` (one `ROOM`, a `PEER#`, 
 
 | `sk` | Attributes | Meaning |
 |------|------|-----|
-| `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `ttl` | Room. The first `expires_at_ms` is `now + ROOM_LEASE_S * 1000` of `create_room`, and `host_report` pushes it (4.6) |
+| `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `locked`, `ttl` | Room. The first `expires_at_ms` is `now + ROOM_LEASE_S * 1000` of `create_room`, and `host_report` pushes it (4.6). `locked` is a bool and `host_report` writes it. `create_room` does not write it |
 | `PAIR#<lo>-<hi>` | `ready_at_wall_ms`, `ready_at_mono_ns`, `ready_boot_id`, `punch_delay_ms`, `ttl` | Ready state of a pair. `lo` and `hi` are the two `peer_id`s placed in ascending numeric order and written in decimal. `9` comes before `10`. 7.4 Clocks uses the three values |
 | `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates` (list), `client_nonce`, `joined_at_ms`, `ttl` | Peer. `peer_id` is written in decimal in `sk`. `peer_token` is the raw value (2.3). `name` is as registered (2.7). `candidates` is not written before the first `register_candidate` |
 | `VIP#<virtual_ip>` | `peer_id`, `ttl` | Virtual IP claim marker. `<virtual_ip>` is dotted-decimal |
@@ -1296,12 +1344,13 @@ the `host_report` renewal (table below).
 | Operation | Write | Condition |
 |------|------|------|
 | `create_room` | Transaction: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<host name key>` put, `NONCE#` put | **All five puts carry `attribute_not_exists(pk)`.** A `ROOM` failure is a `room_id` collision → redraw (2.1). A `NONCE#` failure means the same nonce arrived concurrently, so read again and return that result. `PEER#`, `VIP#`, and `NAME#` cannot exist without `ROOM`, so a failure there means the store deleted only part of an earlier room's items. That is `internal` and there is no redraw |
-| `join_room` new join | Per pool address, a transaction: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<name key>` put, `PEER#<peer_id>` put, `NONCE#` put | `attribute_exists(pk) AND expires_at_ms > :now` on `ROOM`. This blocks the race where the room expires or is deleted between the prior read and the write. `attribute_not_exists(pk)` on `VIP#`, `NAME#`, `PEER#`, and `NONCE#` each. Failure handling is in the cancellation reason table below |
+| `join_room` new join | Per pool address, a transaction: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<name key>` put, `PEER#<peer_id>` put, `NONCE#` put | `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)` on `ROOM`. This blocks the race where the room expires, is deleted, or is locked between the prior read and the write. `attribute_not_exists(pk)` on `VIP#`, `NAME#`, `PEER#`, and `NONCE#` each. Failure handling is in the cancellation reason table below |
 | `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. Failure is `unauthorized`. It is the case where that peer was reclaimed after the token check (4.6 server reclaim) |
 | `host_report` reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, delete the `PAIR#` items that peer is part of, `NONCE#<that peer's client_nonce>` delete | **`attribute_exists(pk)` on `PEER#` only.** If that condition fails, the target was already gone and is not put into `released` (4.6). The rest are unconditional deletes. A peer that left before confirmation has no `PAIR#` at all, and conditioning on it would cancel the whole reclaim. If `client_nonce` cannot be read, everything except `NONCE#` is deleted |
+| `host_report` reject | Per target, a transaction: `PAIR#<lo>-<hi>` **ConditionCheck**, and the same four deletes as the reclaim above (`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | The ConditionCheck is `attribute_not_exists(pk)`. **`PEER#` carries `attribute_exists(pk)`.** If either condition fails, nothing is deleted and it is not put into `released`. It is not an error (4.6). There is no `PAIR#`, so it is not deleted. If `client_nonce` cannot be read, only `NONCE#` is left out as in the reclaim above |
 | `host_report` server reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, `NONCE#<that peer's client_nonce>` delete | `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff` on `PEER#`. `:cutoff` is `now - JOIN_REGISTER_GRACE_S * 1000`. If the condition fails, the peer registered in the meantime or was already gone, so it is not put into `released`. A peer that had no candidates cannot have a `PAIR#`, so none is deleted |
 | `host_report` confirmation | Per pair, a transaction: `PEER#<host>` **ConditionCheck**, `PEER#<other>` **ConditionCheck**, `PAIR#<lo>-<hi>` put | Both condition checks are `attribute_exists(pk) AND size(candidates) > :zero`. The put is `attribute_not_exists(pk)`. **The both-sides-have-candidates rule is a storage condition.** The other peer can be reclaimed or have its candidates cleared between the read and the write. If only the put condition fails, the pair is already confirmed and that is not an error (4.6) |
-| `host_report` renewal | First write the single `ROOM` update (`expires_at_ms = :new`, `ttl = :new_ttl`). If it succeeds, write a separate `ttl = :new_ttl` update for each other item of that room. Not bundled into a transaction | `attribute_exists(pk) AND expires_at_ms > :now` on `ROOM`. Failure is `room_expired`, and the rest is not written. **Each other item carries `attribute_exists(pk)`.** If the condition fails, the item was deleted in the meantime, so it is ignored. The item list is the first `Query` result of this request minus the items step 2 deleted |
+| `host_report` renewal | First write the single `ROOM` update (`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`). If it succeeds, write a separate `ttl = :new_ttl` update for each other item of that room. Not bundled into a transaction | `attribute_exists(pk) AND expires_at_ms > :now` on `ROOM`. Failure is `room_expired`, and the rest is not written. **Each other item carries `attribute_exists(pk)`.** If the condition fails, the item was deleted in the meantime, so it is ignored. The item list is the first `Query` result of this request minus the items step 2 deleted |
 
 **When a transaction is cancelled, read the cancellation reason per item and decide by the
 priority below.**
@@ -1316,7 +1365,7 @@ decision order is not by position but by the table below.
 | Order | Failed condition | Action |
 |:----:|-------------|------|
 | 1 | `NONCE#` | **Whatever the other reasons are,** a request with the same nonce was established first. Read `NONCE#` again, `Query` the room by its `room_id` and `peer_id`, and return the same response. If that room has expired, `room_expired` (4.2). Do not go to `room_full` or to a redraw. If the re-read `room_id` differs from the request's room, it is `bad_request`. The nonce was reused for a different room, and the answer has to match what the prior-read path gives for the same input |
-| 2 | `ROOM` ConditionCheck (`join_room`) | Read the room again. If absent, `room_not_found`; if present, `room_expired`. Do not move to the next address |
+| 2 | `ROOM` ConditionCheck (`join_room`) | Read the room again. If absent, `room_not_found`; if expired, `room_expired`; if locked, `room_locked`. If neither expired nor locked, the lock was removed in the meantime and it is `internal`. The client retries with the same `client_nonce` (8.3). Do not move to the next address |
 | 3 | `NAME#` (`join_room`) | `name_taken`. Do not move to the next address (4.3) |
 | 4 | `VIP#` | Next address. When the pool is exhausted, `room_full` |
 | 5 | `PEER#` | Redraw `peer_id`. The cap is `MAX_PEER_ID_ATTEMPTS` |
@@ -1367,7 +1416,7 @@ the attempt cap.
 | Operation | Reads |
 |------|------|
 | `create_room` | `NONCE#` GetItem (idempotency). If present, `Query` by that `room_id` and assemble the same response |
-| `join_room` new join | `NONCE#` GetItem → if present, the stored `room_id` has to equal the request's (otherwise `bad_request`; the nonce was reused for a different room) → if absent, `ROOM` GetItem (expiry and existence) → transaction |
+| `join_room` new join | `NONCE#` GetItem → if present, the stored `room_id` has to equal the request's (otherwise `bad_request`; the nonce was reused for a different room) → if absent, `ROOM` GetItem (existence, expiry, and lock) → transaction |
 | `register_candidate` | `Query(pk)` for `ROOM` and all `PEER#` (expiry and token check) → `PEER#` update |
 | `get_peers` | One `Query(pk)`. `ROOM` and all `PEER#` and `PAIR#` come back. The token check is also done on that result |
 | `host_report` | `Query(pk)` for the expiry and caller decision → reclaim, confirmation, and renewal writes → **re-read with `Query(pk)`** to assemble the response (4.6). Why there are two reads is in that section |
@@ -1375,13 +1424,14 @@ the attempt cap.
 **`store.py` normalizes the types of values the store returns before passing them on.** `boto3`
 returns numbers as `Decimal`, so integer attributes are converted to `int`. If an attribute of the
 item table above is missing or has a different type, it cannot be decided and it is `internal`. There
-are three exceptions.
+are four exceptions.
 
+- If `locked` of `ROOM` is missing, it is false. It is a room made before the lock existed or never locked
 - If `candidates` of `PEER#` is missing, it is an empty list. It is a peer that has not registered
   candidates yet (`joined` of 5.3 Peer). This matches the delete condition of 4.6 server reclaim
   treating `attribute_not_exists(candidates)` as empty
 - The decision of 4.6 server reclaim does not end the request and skips only that peer
-- In the `departed` reclaim of 4.6 `host_report`, if only the target's `client_nonce` cannot be
+- In the `departed` reclaim and the `reject` of 4.6 `host_report`, if only the target's `client_nonce` cannot be
   read, everything except `NONCE#` is deleted
 
 If a `sk` not in the item table above appears in the room partition, it cannot be decided and it is
@@ -1399,10 +1449,10 @@ directly. Finding by token would require reading every peer and comparing.
 > **Why.** `bad_request` is a format error unrelated to guessing, and counting success would catch
 > normal polling.
 
-**`room_full` and `name_taken` are not counted either.** Both go out only to requests that gave a
-correct room code. What the budget tries to slow down is room code guessing, and these two are
+**`room_full`, `name_taken`, and `room_locked` are not counted either.** All three go out only to requests that gave a
+correct room code. What the budget tries to slow down is room code guessing, and these three are
 answers after the guessing has already succeeded. Someone who knows the room code burning storage
-write capacity with these two is the same kind of thing as the `create_room` abuse of 1.2 Trust
+write capacity with these three is the same kind of thing as the `create_room` abuse of 1.2 Trust
 Assumptions, and v1 accepts it. That `name_taken` reveals that the room has that name is also
 accepted. Names are visible to room members anyway.
 
@@ -1733,7 +1783,7 @@ following.
 | `http.request` | `op`, `status`, `error` (`-` on success), `src`, `ms` | Verification of every operation. **Does not carry `peer_token`, the body, or `room_id`.** If a room code lands in the log, reading the log is room hijacking |
 | `room.created` | `peer_id`, `virtual_ip` | Virtual IP assignment verification. `room_id` is not carried |
 | `pair.ready` | `host_peer_id`, `peer_id` (the other end of the pair), `punch_delay_ms` | Verification of the single ready write. It has to appear **exactly once** per pair. Splitting lines in a log with more than one room needs the two `peer_id`s |
-| `peer.released` | `peer_id`, `virtual_ip`, `by` (`host` or `server`) | Slot reclaim verification (4.6). Reassignment is seen when the reclaimed address appears in `vip.claimed` again. `by` separates the host's report from server reclaim |
+| `peer.released` | `peer_id`, `virtual_ip`, `by` (one of `host`, `reject`, `server`) | Slot reclaim verification (4.6). Reassignment is seen when the reclaimed address appears in `vip.claimed` again. `by` separates the host's report, the host's reject, and server reclaim |
 | `peer.reclaim_skipped` | `peer_id`, `reason` | A peer that server reclaim skipped because it could not decide. The values of `reason` are set by the decision order table of 4.6 server reclaim. If `peer_id` cannot be read, it is `-`. The level is `WARN` |
 | `room.renewed` | `host_peer_id`, `expires_in_s` | Lease renewal verification (5.1). The line stopping after the host stops signalling is what is watched |
 | `vip.claimed` | `virtual_ip`, `peer_id` | Verification of duplicate assignment under concurrent join. Emitted only for a `join_room` claim. The host's `10.100.0.1` is carried by `room.created` |
@@ -1853,7 +1903,7 @@ per item, and a strongly consistent `Query` uses RCU equal to the total bytes re
 | Load | Worst case |
 |------|--------|
 | `host_report` renewal writes of a room below capacity | With three players, 16 items every 5 seconds. 3.2 WCU/s |
-| Renewal writes of a full room | 20 items every 30 seconds. 0.7 WCU/s |
+| Renewal writes of a full room | 20 items every 30 seconds. 0.7 WCU/s. While a peer with `ready` false or an unreported `departed`, accept, or reject exists, every 5 seconds, so 4 WCU/s (4.6 interval) |
 | Reads of `host_report` | Two `Query`s per call (4.6). If the room has just become full it is 20KB, so 5 RCU per `Query` and 10 RCU per call. The interval is set by the previous response, so that call can come 5 seconds later, and the periodic calls alone give a worst case of 2 RCU/s. The immediate call when a session ends adds 10 RCU per call |
 | One player polling with `get_peers` | One `Query` every 0.5 seconds. With 20 items it is 20KB, so 5 RCU, 10 RCU/s. It runs only until ready |
 
@@ -1965,7 +2015,7 @@ The result `[control]` returns to `[loop]` is one of three.
 | Result | What | Example |
 |------|------|-----|
 | Success | An `ok: true` response | Operation result |
-| Definite error | `ok: false` and `error` is not a transient error | `room_not_found`, `room_full`, `name_taken`, `unauthorized`, `bad_request`, `rate_limited` |
+| Definite error | `ok: false` and `error` is not a transient error | `room_not_found`, `room_full`, `name_taken`, `room_locked`, `unauthorized`, `bad_request`, `rate_limited` |
 | Transient error | Transport error (3.5), `internal`, `unavailable` | connect timeout, 500, 503 |
 
 **The one that decides on a retry is `[loop]`.** `[control]` only sends one request and puts the
@@ -2012,7 +2062,8 @@ all from [`protocol.md`](protocol.md) section 11 Timers; only the order is fixed
    **The polling interval and deadline are counted from the moment the success response of step 6
    arrives** (protocol.md section 11)
    Host: call host_report periodically. When the response peers shows a peer with ready: false,
-   put that peer_id into the confirm of the next call. The server checks both sides' candidates (4.6 processing order step 3).
+   show it to a person as a join request. Put only peers the person accepted into the confirm of
+   the next call (4.6 Accept and Reject). The server checks both sides' candidates (4.6 processing order step 3).
    It does not call get_peers
 8. Apply 10.1 hygiene again to the received candidates. If own peer_id appears, CONTROL_PLANE_EXCHANGE_FAILED
 9. Punch after max(0, punch_delay_ms - elapsed_since_ready_ms) (protocol.md 10.2)

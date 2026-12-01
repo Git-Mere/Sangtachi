@@ -406,29 +406,29 @@ TEST_CASE("tunnel: a terminal session is kept for two minutes then forgotten", "
 TEST_CASE("tunnel: at most MAX_PEERS - 1 terminal sessions are kept, oldest goes first",
           "[tunnel]") {
     TunnelFixture f;
-    for (std::uint32_t i = 0; i < 5; ++i) {
+    for (std::uint32_t i = 0; i < protocol::kMaxPeers; ++i) {
         peer::Session* s = f.create(0x40000000u + i, kPeerVip);
         REQUIRE(s != nullptr);
         s->close_by_user(f.now);
         f.tunnel.run_timers(f.now);
         f.now += 1000;
     }
-    REQUIRE(f.tunnel.session_count() == 4);
+    REQUIRE(f.tunnel.session_count() == protocol::kMaxPeers - 1);
     REQUIRE(f.tunnel.find(0x40000000u) == nullptr);
-    for (std::uint32_t i = 1; i < 5; ++i) {
+    for (std::uint32_t i = 1; i < protocol::kMaxPeers; ++i) {
         REQUIRE(f.tunnel.find(0x40000000u + i) != nullptr);
     }
 }
 
 TEST_CASE("tunnel: the cap counts only terminal sessions", "[tunnel]") {
     TunnelFixture f;
-    for (std::uint32_t i = 0; i < 4; ++i) {
+    for (std::uint32_t i = 0; i < protocol::kMaxPeers - 1; ++i) {
         f.create(0x40000000u + i, kPeerVip)->close_by_user(f.now);
         f.now += 1000;
     }
     f.create(0x50000000u, kPeerVip);  // 활성 하나
     f.tunnel.run_timers(f.now);
-    REQUIRE(f.tunnel.session_count() == 5);
+    REQUIRE(f.tunnel.session_count() == protocol::kMaxPeers);
 }
 
 TEST_CASE("tunnel: leaving the room forgets terminal sessions before two minutes", "[tunnel]") {
@@ -705,7 +705,7 @@ std::size_t valid_length(std::uint8_t type, std::mt19937& rng) {
         case 0x07:
             return 1;
         default:
-            return 16 + rng() % (135 - 16 + 1);  // 0x08 ROSTER
+            return 16 + rng() % (265 - 16 + 1);  // 0x08 ROSTER
     }
 }
 
@@ -1134,7 +1134,7 @@ TEST_CASE("tunnel: the 8.5 routing case table", "[tunnel][route]") {
     peer::Session* host = f.connect();  // 10.100.0.1
     REQUIRE(f.tunnel.route(kPeerVip) == host);
     // 경로 없는 유니캐스트. 223.255.255.255 와 240.0.0.0 은 멀티캐스트 대역의 바로 바깥이다.
-    for (const std::uint32_t vip : {0x0A640003u, kLocalVip, 0x0A640000u, 0x0A640006u, 0x0A6400FEu,
+    for (const std::uint32_t vip : {0x0A640003u, kLocalVip, 0x0A640000u, 0x0A64000Bu, 0x0A6400FEu,
                                     0x08080808u, 0xDFFFFFFFu, 0xF0000000u}) {
         INFO("vip=" << vip);
         REQUIRE(f.tunnel.route(vip) == nullptr);
@@ -1167,10 +1167,11 @@ TEST_CASE("tunnel: a session is created only into an empty slot of its own", "[t
     REQUIRE(f.create() != nullptr);
     REQUIRE(f.create(kOtherPeer, kPeerVip) == nullptr);      // 활성 세션이 든 칸
     REQUIRE(f.create(kOtherPeer, kLocalVip) == nullptr);     // 자신의 칸
-    REQUIRE(f.create(kOtherPeer, 0x0A640006u) == nullptr);   // 1단계 밖
+    REQUIRE(f.create(kOtherPeer, 0x0A64000Bu) == nullptr);   // 1단계 밖. MAX_PEERS 바로 위
     REQUIRE(f.create(kOtherPeer, 0x0A640000u) == nullptr);   // 네트워크 주소. 인덱스 0 칸은 영구히 빈다
     REQUIRE(f.create(kOtherPeer, 0x08080808u) == nullptr);
     REQUIRE(f.create(kOtherPeer) != nullptr);                // 10.100.0.3
+    REQUIRE(f.create(0x70000000u, 0x0A64000Au) != nullptr);  // 10.100.0.10. MAX_PEERS 칸
 }
 
 TEST_CASE("tunnel: a terminal session empties its slot before the terminal handler",
@@ -1577,11 +1578,11 @@ TEST_CASE("router: assign refuses a taken slot and release empties only its own"
     REQUIRE_FALSE(r.assign(0x0A640001u, b));
     REQUIRE(r.lookup(0x0A640001u) == a);
     REQUIRE_FALSE(r.assign(0x0A640000u, b));
-    REQUIRE_FALSE(r.assign(0x0A640006u, b));
-    REQUIRE(r.assign(0x0A640005u, b));
+    REQUIRE_FALSE(r.assign(0x0A64000Bu, b));
+    REQUIRE(r.assign(0x0A64000Au, b));
     r.release(a);
     REQUIRE(r.lookup(0x0A640001u) == nullptr);
-    REQUIRE(r.lookup(0x0A640005u) == b);
+    REQUIRE(r.lookup(0x0A64000Au) == b);
 }
 
 // ---------------------------------------------------------------- 5.7 호스트의 ROSTER 송신 (3차 I)
@@ -1796,17 +1797,21 @@ TEST_CASE("roster: a player sends none and leaving the room stops the host", "[t
 }
 
 TEST_CASE("roster: more members than MAX_PEERS are not sent", "[tunnel][roster]") {
-    TunnelFixture f;
-    f.tunnel.start_roster(kMe);
-    std::vector<tunnel::RosterPeer> peers{{kPeerId, kPeerVip, "Alice"}};
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        peers.push_back({0x50000000u + i, 0x0A640003u, "P" + std::to_string(i)});
+    // 호스트까지 열은 보내고 열하나는 보내지 않는다.
+    for (const std::uint32_t others : {8u, 9u}) {
+        INFO("players besides Alice=" << others);
+        TunnelFixture f;
+        f.tunnel.start_roster(kMe);
+        std::vector<tunnel::RosterPeer> peers{{kPeerId, kPeerVip, "Alice"}};
+        for (std::uint32_t i = 0; i < others; ++i) {
+            peers.push_back({0x50000000u + i, 0x0A640003u, "P" + std::to_string(i)});
+        }
+        f.tunnel.set_roster_peers(peers);
+        f.tunnel.run_timers(f.now);
+        f.connect();
+        f.tunnel.run_timers(f.now);
+        CHECK(rosters(f).empty() == (others == 9u));
     }
-    f.tunnel.set_roster_peers(peers);  // 호스트까지 여섯
-    f.tunnel.run_timers(f.now);
-    f.connect();
-    f.tunnel.run_timers(f.now);
-    REQUIRE(rosters(f).empty());
 }
 
 TEST_CASE("roster: peers set before the first run are already a change", "[tunnel][roster]") {

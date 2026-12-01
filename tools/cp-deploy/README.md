@@ -70,6 +70,7 @@ python tools/cp-deploy/verify.py --host <Elastic IP> [--players 4] [--concurrent
 연산마다 이 기기에서 잰 왕복 시간을 낸다. 실제 테이블에 항목이 생기고 방이 만료되면 TTL 이 지운다.
 방 코드와 토큰은 내지 않는다.
 
+- `--players` 는 1~9(`MAX_PEERS - 1`)이고 기본 4 다
 - `--concurrent` 는 플레이어가 동시에 참가한다. 실제 테이블에서 트랜잭션 충돌이 난다
   (`control_plane.md` 7.6)
 - `--client-retry` 는 `control_plane.md` 8.3 의 클라이언트 재시도를 흉내 낸다
@@ -102,7 +103,7 @@ python tools/cp-deploy/verify.py --target tm --host <Elastic IP> [--tm-load SECO
 - `--target tm` 은 텔레메트리 서비스의 연기 시험(`deploy.py` 와 같은 `bad_request`)을 돌린다
 - `--tm-load SECONDS` 는 초당 `--tm-rate`(기본 5) 건의 `report` 를 보내고 응답을 오류 코드별로 센다. 레코드는 호스트의
   `interval`, `room_id` 가 `null`, `build_kind` 가 `test` 다. CloudWatch 지표 어느 것에도 들지 않고 분석에서도 빠지지만 실제
-  텔레메트리 테이블에 남는다. 한 출발지의 예산이 분당 30 이므로 이 기기 하나로는 그 위가 `rate_limited` 다
+  텔레메트리 테이블에 남는다. 한 출발지의 예산이 분당 54 이므로 이 기기 하나로는 그 위가 `rate_limited` 다
 - 연기 시험은 실제 인스턴스에서 통과했다. `--tm-load` 는 실제 인스턴스에서 아래 `--tm-sources` 와 같이 돌렸다
 
 ```text
@@ -113,7 +114,7 @@ python3 verify.py --target tm --host 127.0.0.1 --tm-load SECONDS --tm-rate R --t
   폴더에 올려 시스템 `python3` 로 돌린다. 둘 다 표준 라이브러리만 쓴다
 - `--tm-sources N` 은 요청마다 출발지를 `127.0.0.2` 부터 N 개의 루프백 주소로 돌려 쓴다. 서버는 연결의 상대 IP 로 출발지를
   가르므로 주소마다 예산이 따로다. 이때 `--host` 는 `127.0.0.1` 만 받는다. N 은 1~250 이다
-- 출발지 하나가 받는 것은 초당 `R / N` 건이다. 이것이 0.5(분당 30)를 넘으면 `rate_limited` 가 섞인다. 전체 상한만 보려면
+- 출발지 하나가 받는 것은 초당 `R / N` 건이다. 이것이 0.9(분당 54)를 넘으면 `rate_limited` 가 섞인다. 전체 상한만 보려면
   N 을 `2R` 이상으로 둔다. 예를 들어 `--tm-rate 5 --tm-sources 12` 는 상한에 닿고, `--tm-rate 8 --tm-sources 20` 은 상한을 넘겨
   `unavailable` 이 나온다
 - 연기 시험은 `127.0.0.1` 을 출발지로 쓴다. 부하 출발지와 겹치지 않는다

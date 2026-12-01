@@ -228,7 +228,7 @@ def report(host: str, body: bytes, source: str | None) -> dict:
 def tm_load(host: str, seconds: int, rate: float, sources: int = 0) -> list[str]:
     """텔레메트리에 초당 rate 건을 seconds 동안 보낸다. 응답을 오류 코드별로 센다. 실제 테이블에 레코드가 남는다.
 
-    한 출발지의 예산은 분당 30 이다(3.4 입력 상한). 이 기기 하나로는 그 위가 rate_limited 로 끝난다. sources 가 있으면
+    한 출발지의 예산은 분당 54 다(3.4 입력 상한). 이 기기 하나로는 그 위가 rate_limited 로 끝난다. sources 가 있으면
     요청마다 루프백 출발지를 돌려 쓴다. 인스턴스 안에서 전체 상한까지 거는 방법이다(roadmap.md Phase 9 작업)."""
     instance_id = secrets.token_hex(16)
     rotation = itertools.cycle(loopback_sources(sources) if sources else [None])
@@ -270,7 +270,7 @@ def check_args(ns: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", required=True)
-    ap.add_argument("--players", type=int, default=4, choices=range(1, 5))
+    ap.add_argument("--players", type=int, default=4, choices=range(1, 10))  # 1 ~ MAX_PEERS - 1
     ap.add_argument("--concurrent", action="store_true")
     ap.add_argument("--client-retry", action="store_true", help="8.3 의 클라이언트 재시도를 흉내 낸다")
     ap.add_argument("--soak", type=int, default=0, choices=range(0, 601), metavar="SECONDS",

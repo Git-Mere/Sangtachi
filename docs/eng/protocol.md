@@ -17,7 +17,7 @@ The goal is that **the implementer never has to invent anything.** If a value is
 | Outer transport | IPv4 UDP only |
 | Inner payload | IPv4 packets only. Inner IPv6 is dropped and a counter is incremented |
 | Byte order | Every multi-byte integer is **big-endian** |
-| Peer count | At most 5 peers per room. One host and four players, and a tunnel is a pair of the host and each player |
+| Peer count | At most 10 peers per room. One host and nine players, and a tunnel is a pair of the host and each player |
 | Encryption | None (Chapter 2) |
 
 IPv6 support is v2 or later. v1 opens sockets with `AF_INET` only and resolves STUN servers to IPv4 only.
@@ -38,8 +38,8 @@ An on-path or off-path attacker who knows or guesses `peer_id` and `session_epoc
 **Forcing session renegotiation with a forged `HELLO` has a weaker precondition. `peer_id` alone is enough.**
 The trigger for renegotiation is "a `HELLO` with an epoch different from the pinned one" (9.3), so the
 attacker does not need to know the epoch and can put in any value. The only remaining check a `HELLO` has
-to pass is the `virtual_ip` match (5.1), and that value is predictable: one of the five from `10.100.0.1`
-to `10.100.0.5`.
+to pass is the `virtual_ip` match (5.1), and that value is predictable: one of the ten from `10.100.0.1`
+to `10.100.0.10`.
 
 **One shot ends the session on both sides. This is certain, not merely reachable.** There are four paths.
 
@@ -95,7 +95,7 @@ constexpr size_t   MAX_INNER      = 1452;
 constexpr size_t   MAX_DATAGRAM   = HEADER_SIZE + MAX_INNER;   // 1472
 constexpr uint32_t STUN_COOKIE    = 0x2112A442;                // RFC 5389
 constexpr size_t   MAX_CANDIDATES = 8;                         // cap per peer
-constexpr size_t   MAX_PEERS      = 5;                         // people in one room. Also the cap in 5.7 ROSTER
+constexpr size_t   MAX_PEERS      = 10;                        // people in one room. Also the cap in 5.7 ROSTER
 constexpr size_t   MAX_NAME_LEN   = 16;                        // display name byte cap. Format in control_plane.md 2.7
 constexpr size_t   REPLAY_WINDOW  = 64;                        // 4.5. moves together with the seen_bits width
 constexpr size_t   MAX_PENDING_PINGS   = 16;
@@ -368,7 +368,7 @@ service are set by `architecture.md` chapter 9 Telemetry Upload.
 | `0x05` | `PING` | 8 | RTT measurement request |
 | `0x06` | `PONG` | 8 | RTT measurement response |
 | `0x07` | `CLOSE` | 1 | Graceful shutdown notice |
-| `0x08` | `ROSTER` | 16 ~ 135 | Room roster and member names and connection state. Only the host sends it |
+| `0x08` | `ROSTER` | 16 ~ 265 | Room roster and member names and connection state. Only the host sends it |
 
 A value not in the list is dropped and `drop_unknown_type` is incremented.
 
@@ -453,8 +453,8 @@ so those packets really do keep coming.
 - Kept sessions do not count toward the session limit of 8.5. The routing slot is cleared immediately as above
 
 > **Why 2 minutes.** If our `CLOSE` is lost, the peer keeps sending until its 50-second idle timeout. 2 minutes
-> covers that interval and is the same value as a 4.3 retired list entry. The cap keeps the session count in
-> single digits even when people join and leave often.
+> covers that interval and is the same value as a 4.3 retired list entry. The cap keeps the session count
+> at twenty or below even when people join and leave often.
 
 **A session in which we sent `CLOSE` also transitions to `CLOSED`, whether or not the send succeeded.**
 Sessions that do not send (before learning and `FAILED` in the table below) are finished by the shutdown
@@ -508,12 +508,12 @@ Without `CLOSE`, graceful shutdown and a crash cannot be distinguished, and the 
 
 ---
 
-### 5.7 ROSTER (16 ~ 135 bytes)
+### 5.7 ROSTER (16 ~ 265 bytes)
 
 ```text
  Offset  Size  Field        Description
    0      4   generation   uint32. 0 when the room is set up. The host increments it each time the roster changes
-   4      1   count        member count. At least 1, at most MAX_PEERS (5)
+   4      1   count        member count. At least 1, at most MAX_PEERS (10)
    5    var   members      n members. The layout below, repeated back to back with no gaps
 
  One member (11 ~ 26 bytes)
@@ -526,7 +526,7 @@ Without `CLOSE`, graceful shutdown and a crash cannot be distinguished, and the 
 
 The length of one member is `10 + name_len`, and the payload length is `5` plus the sum of all
 member lengths. The shortest is 16 bytes, one member with a one-character name, and the longest is
-135 bytes, five members with 16-character names.
+265 bytes, ten members with 16-character names.
 
 **`name` is the display name that member registered with the control plane.** The format is
 decided by [`control_plane.md`](control_plane.md) 2.7 `name`. The host carries the value it
@@ -783,7 +783,7 @@ before 8.2. Side effects happen only after every check passes. **The one excepti
 | 3 | `version == TUNNEL_VERSION` | `drop_version` |
 | 4 | `type` is in the Chapter 5 list | `drop_unknown_type` |
 | 5 | `payload_length == len - HEADER_SIZE` | `drop_length` |
-| 6 | Per-type length rule met: `HELLO`/`HELLO_ACK` exactly 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1452, `ROSTER` 16~135 (the structure is checked separately by check 2 of the 5.7 receive validation) | `drop_type_length` |
+| 6 | Per-type length rule met: `HELLO`/`HELLO_ACK` exactly 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1452, `ROSTER` 16~265 (the structure is checked separately by check 2 of the 5.7 receive validation) | `drop_type_length` |
 | 7 | `peer_id` matches the ID of a peer that has a session (5.7) | `drop_unknown_peer` |
 | 8 | `session_epoch` is not on the retired list | `drop_retired_epoch` |
 
@@ -898,12 +898,12 @@ belong to any session until the destination has picked one. The host holds at mo
 sessions that are not in a terminal state ([ADR 0006](decisions/0006-star-topology-no-relay.md) decision 3).
 Sessions kept in a terminal state have no routing slot, so they are not chosen here (5.6 CLOSE).
 
-**The routing table is a fixed array of 6 slots.** The index is the last octet of the destination
+**The routing table is a fixed array of 11 slots.** The index is the last octet of the destination
 virtual IP and the value is a session. Lookup has two steps.
 
 | Step | Action |
 |:----:|---------|
-| 1 | Check that the destination is inside `10.100.0.0/24` and that the last octet is at least 1 and at most `MAX_PEERS` (5) |
+| 1 | Check that the destination is inside `10.100.0.0/24` and that the last octet is at least 1 and at most `MAX_PEERS` (10) |
 | 2 | Read the slot at that octet as index. An empty slot means no route |
 
 **Case table.**
@@ -915,7 +915,7 @@ virtual IP and the value is a session. Lookup has two steps.
 | Our own virtual IP | pass | **permanently empty slot** | `tx_drop_no_route` |
 | Another player's virtual IP (sent by a player) | pass | empty slot | `tx_drop_no_route` |
 | `10.100.0.0` | blocked (octet 0) | not read | `tx_drop_no_route` |
-| `10.100.0.6` ~ `10.100.0.254` | blocked (out of range) | not read | `tx_drop_no_route` |
+| `10.100.0.11` ~ `10.100.0.254` | blocked (out of range) | not read | `tx_drop_no_route` |
 | `8.8.8.8` | blocked (out of range) | not read | `tx_drop_no_route` |
 | `10.100.0.255`, `224.0.0.1`, `255.255.255.255` | not looked up | not read | `tx_drop_not_unicast` |
 
@@ -1968,7 +1968,7 @@ this list gathers the rules that are easy to miss or get wrong. When what is imp
 - `pending_pings` cap and cleanup
 - Chapter 13 STUN scope
 - 5.4 `DATA` type, 8.4 inner validation (checks 9~15), all of 8.5 transmit-side validation
-- The 8.5 routing table. Fixed array of 6 slots, two-step lookup, every row of the case table
+- The 8.5 routing table. Fixed array of 11 slots, two-step lookup, every row of the case table
 - `ROSTER` send/receive of 5.7. Direction, structure, `generation`, reserved-bit, and name checks with the four dedicated counters
 - The three `ROSTER` send triggers of 5.7 (immediately on change, twice at 5 seconds, 15-second period)
 - 4.5 loss accounting. Starting at the peer's connected signal, not counting reordering as loss through `baseline` and `pkt_pos`, and the session totals across renegotiation segments

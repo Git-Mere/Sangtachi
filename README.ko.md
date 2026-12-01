@@ -24,7 +24,7 @@ DigiPen Institute of Technology CSP400 캡스톤 개인 프로젝트입니다 (2
 
 - **방 코드로 입장.** 호스트가 GUI에서 방을 만들고 영문과 숫자로 된 6자 코드를 공유합니다. 플레이어는 코드와 표시 이름을 넣고 들어옵니다.
 - **멤버 목록.** 호스트가 터널로 보내 주는 목록으로 모두가 각 멤버의 이름과 연결 상태를 봅니다.
-- **방당 최대 5명**, 스타 토폴로지: 호스트가 게임 서버를 돌리고 플레이어마다 터널 하나를 유지합니다 ([ADR 0006](docs/kor/decisions/0006-무중계-스타-토폴로지.md)).
+- **방당 최대 10명**, 스타 토폴로지: 호스트가 게임 서버를 돌리고 플레이어마다 터널 하나를 유지합니다 ([ADR 0006](docs/kor/decisions/0006-무중계-스타-토폴로지.md)).
 - **단계별 실패 코드:** `STUN_DISCOVERY_FAILED`, `CONTROL_PLANE_EXCHANGE_FAILED`, `HOLE_PUNCH_TIMEOUT`, `PEER_HANDSHAKE_FAILED`, `TUNNEL_DROPPED`.
 - **Windows GUI와 콘솔, Linux 콘솔 클라이언트**(Ubuntu 24.04 이상). Linux 클라이언트도 Windows 클라이언트와 같은 방에 들어갑니다.
 - **게임에 묶이지 않는 터널.** 평범한 IPv4 패킷을 실어 나르며 Minecraft 전용 코드가 없습니다.

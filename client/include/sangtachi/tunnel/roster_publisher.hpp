@@ -27,7 +27,7 @@
 // | "즉시" 의 자리 | 계기(상태 전이, `set_peers`)는 표시만 하고, 같은 바퀴의 `run` 이 보낸다. 수신 처리 안에서 다시 보내지 않는다 | 루프는 수신 뒤 같은 바퀴에 세션 타이머를 돈다(11장) |
 // | 한 바퀴 안의 여러 변화 | 한 번으로 묶는다. `generation` 은 1 오르고 한 장이 나간다. 멤버가 나갔다 같은 바퀴에 돌아와 내용이 그대로 보여도 변화로 센다. 떠난 세션의 타이머는 그 자리에서 지운다 | 받는 쪽이 보는 것은 마지막 내용과 값이 커졌다는 것뿐이다(5.7 수신 검증 3번) |
 // | 타이머 이름 | `roster.period.<peer_id>`, `roster.resend.<peer_id>`. 세션 타이머와 같은 꼴 | architecture.md 9장 `timer.tick` |
-// | 멤버가 다섯을 넘는 입력 | 앞 MAX_PEERS 개만 싣지 않고 아예 보내지 않는다. `encode_roster` 가 거절한다 | 5.7 의 `count` 상한. 방은 다섯을 넘지 않는다 |
+// | 멤버가 MAX_PEERS(10)를 넘는 입력 | 앞 MAX_PEERS 개만 싣지 않고 아예 보내지 않는다. `encode_roster` 가 거절한다 | 5.7 의 `count` 상한. 방은 MAX_PEERS 를 넘지 않는다 |
 
 #include "sangtachi/peer/session.hpp"
 #include "sangtachi/timer.hpp"

@@ -317,14 +317,24 @@ TEST_CASE("control_ops: get_peers not-ready table", "[control][ops]") {
                   "[{\"peer_id\":1,\"virtual_ip\":\"10.100.0.1\",\"name\":\"p1\",\"ready\":false},"
                   "{\"peer_id\":2,\"virtual_ip\":\"10.100.0.2\",\"name\":\"p2\",\"ready\":false},"
                   "{\"peer_id\":3,\"virtual_ip\":\"10.100.0.3\",\"name\":\"p3\",\"ready\":false},"
-                  "{\"peer_id\":4,\"virtual_ip\":\"10.100.0.4\",\"name\":\"p4\",\"ready\":false}]",
+                  "{\"peer_id\":4,\"virtual_ip\":\"10.100.0.4\",\"name\":\"p4\",\"ready\":false},"
+                  "{\"peer_id\":5,\"virtual_ip\":\"10.100.0.5\",\"name\":\"p5\",\"ready\":false},"
+                  "{\"peer_id\":6,\"virtual_ip\":\"10.100.0.6\",\"name\":\"p6\",\"ready\":false},"
+                  "{\"peer_id\":7,\"virtual_ip\":\"10.100.0.7\",\"name\":\"p7\",\"ready\":false},"
+                  "{\"peer_id\":8,\"virtual_ip\":\"10.100.0.8\",\"name\":\"p8\",\"ready\":false},"
+                  "{\"peer_id\":10,\"virtual_ip\":\"10.100.0.9\",\"name\":\"p10\",\"ready\":false}]",
                   S, kOk, "MAX_PEERS - 1 others"},
                  {"[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\",\"ready\":false}]",
                   "[{\"peer_id\":1,\"virtual_ip\":\"10.100.0.1\",\"name\":\"p1\",\"ready\":false},"
                   "{\"peer_id\":2,\"virtual_ip\":\"10.100.0.2\",\"name\":\"p2\",\"ready\":false},"
                   "{\"peer_id\":3,\"virtual_ip\":\"10.100.0.3\",\"name\":\"p3\",\"ready\":false},"
                   "{\"peer_id\":4,\"virtual_ip\":\"10.100.0.4\",\"name\":\"p4\",\"ready\":false},"
-                  "{\"peer_id\":5,\"virtual_ip\":\"10.100.0.5\",\"name\":\"p5\",\"ready\":false}]",
+                  "{\"peer_id\":5,\"virtual_ip\":\"10.100.0.5\",\"name\":\"p5\",\"ready\":false},"
+                  "{\"peer_id\":6,\"virtual_ip\":\"10.100.0.6\",\"name\":\"p6\",\"ready\":false},"
+                  "{\"peer_id\":7,\"virtual_ip\":\"10.100.0.7\",\"name\":\"p7\",\"ready\":false},"
+                  "{\"peer_id\":8,\"virtual_ip\":\"10.100.0.8\",\"name\":\"p8\",\"ready\":false},"
+                  "{\"peer_id\":10,\"virtual_ip\":\"10.100.0.9\",\"name\":\"p10\",\"ready\":false},"
+                  "{\"peer_id\":11,\"virtual_ip\":\"10.100.0.10\",\"name\":\"p11\",\"ready\":false}]",
                   T, kTr, "more than MAX_PEERS - 1"},
                  {"[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\",\"ready\":false}]", "[7]", T, kTr,
                   "element is not an object"},
@@ -502,9 +512,10 @@ TEST_CASE("control_ops: host_report table", "[control][ops]") {
                  {"\"released\":[5]", "\"released\":[]", S, kOk, "nothing released"},
                  {"\"expires_in_s\":120", "\"ready\":true,\"expires_in_s\":120", S, kOk,
                   "4.6 has no top-level ready; ignored as unknown"},
-                 {"\"released\":[5]", "\"released\":[1,2,3,4]", S, kOk, "MAX_PEERS - 1 released"},
-                 {"\"released\":[5]", "\"released\":[1,2,3,4,5]", T, kTr, "over MAX_PEERS - 1"},
-                 {"\"confirmed\":[7]", "\"confirmed\":[1,2,3,4,5]", T, kTr, "over MAX_PEERS - 1"},
+                 {"\"released\":[5]", "\"released\":[1,2,3,4,5,6,7,8,9]", S, kOk, "MAX_PEERS - 1 released"},
+                 {"\"released\":[5]", "\"released\":[1,2,3,4,5,6,7,8,9,10]", T, kTr, "over MAX_PEERS - 1"},
+                 {"\"confirmed\":[7]", "\"confirmed\":[1,2,3,4,5,6,7,8,9]", S, kOk, "MAX_PEERS - 1 confirmed"},
+                 {"\"confirmed\":[7]", "\"confirmed\":[1,2,3,4,5,6,7,8,9,10]", T, kTr, "over MAX_PEERS - 1"},
                  {"\"released\":[5]", "\"released\":[0]", T, kTr, "2.2: zero"},
                  {"\"released\":[5]", "\"released\":[\"5\"]", T, kTr, "string id"},
                  {"\"released\":[5]", "\"released\":[4294967296]", T, kTr, "id over uint32"},
@@ -603,12 +614,12 @@ TEST_CASE("control_ops: request bodies refuse what the server would reject", "[c
     CHECK(register_candidate_body(kRoom, 7, token(), std::vector<Candidate>{zero}).has_value());
 
     // 4.6: MAX_PEERS - 1 이하.
-    const std::uint32_t four[] = {1, 2, 3, 4};
-    const std::uint32_t five[] = {1, 2, 3, 4, 5};
-    CHECK(host_report_body(kRoom, 7, token(), four, four, four, false).has_value());
-    CHECK_FALSE(host_report_body(kRoom, 7, token(), five, {}, {}, false).has_value());
-    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, five, {}, false).has_value());
-    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, {}, five, false).has_value());
+    const std::uint32_t max_ids[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const std::uint32_t over_ids[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    CHECK(host_report_body(kRoom, 7, token(), max_ids, max_ids, max_ids, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), over_ids, {}, {}, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, over_ids, {}, false).has_value());
+    CHECK_FALSE(host_report_body(kRoom, 7, token(), {}, {}, over_ids, false).has_value());
 }
 
 TEST_CASE("control_ops: peer_token format", "[control][ops]") {

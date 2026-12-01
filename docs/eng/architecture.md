@@ -237,8 +237,8 @@ only path is `/v1/report`. Responses and errors use 4.1 Common Envelope of the s
 |------|----|----|
 | `MAX_HEADER_BYTES` | 2048 | Request line and headers combined |
 | `MAX_BODY_BYTES` | 4096 | Body. One record is under 1KB |
-| `RATE_LIMIT_BUCKET` | 30 | Tokens per source IP. Each request uses one. Successes count too |
-| `RATE_LIMIT_REFILL_PER_MIN` | 30 | Continuous refill. One every 2 seconds |
+| `RATE_LIMIT_BUCKET` | 54 | Tokens per source IP. Each request uses one. Successes count too |
+| `RATE_LIMIT_REFILL_PER_MIN` | 54 | Continuous refill. One about every 1.1 seconds |
 | `MAX_RATE_ENTRIES` | 4096 | Cap on the source table. Handling when full is the same as `control_plane.md` 6.4 Rate Limit |
 | `GLOBAL_RATE_PER_S` | 5 | Requests per second for the whole server. Over it is `unavailable`. Counted by the rules under this table |
 | `MAX_INFLIGHT` | 32 | Connections in progress. Over it is `unavailable` |
@@ -247,8 +247,8 @@ only path is `/v1/report`. Responses and errors use 4.1 Common Envelope of the s
 - The global cap counts only requests that passed parsing and the per-source budget check. It is checked after those, before the record checks and the store
 - The global cap is a token bucket. Capacity 5, refilled continuously at 5 per second. A rejected request does not use a token
 
-> **Why these values.** If all five people are behind one public IP, there are eight sessions, normally eight records a minute, and
-> briefly sixteen when establishments and ends bunch up. The per-source budget is about three times that. The global cap matches the
+> **Why these values.** If all ten people are behind one public IP, there are eighteen sessions, normally 18 records a minute, and
+> briefly 36 when establishments and ends bunch up. The per-source budget is three times the normal count and 1.5 times the burst. The global cap matches the
 > telemetry table's write capacity of 5 WCU.
 
 #### Storage
@@ -1018,7 +1018,7 @@ attempt.
 
 - Range: `10.100.0.0/24`
 - `10.100.0.1`: the room creator (host). The game server runs here.
-- `10.100.0.2` through `10.100.0.5`: four participants. The control plane assigns them sequentially.
+- `10.100.0.2` through `10.100.0.10`: nine participants. The control plane picks one of the free addresses at random ([`control_plane.md`](control_plane.md) 2.5).
 - A virtual IP is valid per room. All of them are reclaimed when the room disappears, and while
   the room is alive a slot is also reclaimed when the host reports that a peer's session is over,
   so the next participant uses it. The reclamation rules and when a room disappears are owned by
@@ -1708,8 +1708,8 @@ The following are deliberately left out of the initial architecture. When they b
 - **Encryption and peer authentication**: tunnel payload is plaintext. Stretch goal.
 - **Relay fallback (TURN-like)**: no alternative path when direct connection fails. Stretch goal.
 - **Full ICE**: only the minimum connection establishment procedure.
-- **6 or more members and a player-to-player mesh**: a room holds at most 5 members and tunnels
-  are established only between the host and each player ([`spec.md`](spec.md) FR-4). 6 or more
+- **11 or more members and a player-to-player mesh**: a room holds at most 10 members and tunnels
+  are established only between the host and each player ([`spec.md`](spec.md) FR-4). 11 or more
   is a stretch goal.
 - **macOS / mobile**: not supported. They are stretch goals ([`roadmap.md`](roadmap.md) Stretch Goals). Linux supports the console client only ([ADR 0035](decisions/0035-linux-console-client.md)).
   **The places rewritten when porting are fixed as five seams**

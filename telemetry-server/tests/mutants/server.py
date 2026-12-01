@@ -9,10 +9,14 @@ def G(row):
 
 
 MUTANTS = [
-    dict(id="bucket-10", path=P, old="RATE_LIMIT_BUCKET = 30", new="RATE_LIMIT_BUCKET = 10",
-         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="출발지 토큰 30"),
-    dict(id="refill-10", path=P, old="RATE_LIMIT_REFILL_PER_MIN = 30", new="RATE_LIMIT_REFILL_PER_MIN = 10",
-         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="분당 30, 2초에 1개"),
+    dict(id="bucket-30", path=P, old="RATE_LIMIT_BUCKET = 54", new="RATE_LIMIT_BUCKET = 30",
+         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="출발지 토큰 54. 30 은 다섯 명 기준의 옛 값"),
+    dict(id="bucket-55", path=P, old="RATE_LIMIT_BUCKET = 54", new="RATE_LIMIT_BUCKET = 55",
+         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="출발지 토큰 54. 55번째 요청은 거절한다"),
+    dict(id="refill-30", path=P, old="RATE_LIMIT_REFILL_PER_MIN = 54", new="RATE_LIMIT_REFILL_PER_MIN = 30",
+         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="분당 54, 약 1.1초에 1개"),
+    dict(id="refill-120", path=P, old="RATE_LIMIT_REFILL_PER_MIN = 54", new="RATE_LIMIT_REFILL_PER_MIN = 120",
+         kills=[T + "test_source_budget_counts_every_request_and_refills"], why="분당 54. 1.2초에 2개를 채우지 않는다"),
     dict(id="spend-only-errors", path=P,
          old="        self.spend(src)\n        return False", new="        return False",
          kills=[T + "test_source_budget_counts_every_request_and_refills"], why="요청마다 하나 쓴다. 성공도 센다"),

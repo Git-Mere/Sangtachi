@@ -305,8 +305,8 @@ Two clients on different networks obtain each other's endpoints through AWS.
 - Server reclaim (`control_plane.md` 4.6 host_report, server reclaim). Run every row of the server
   reclaim case table
   - Build the times by injecting the server clock. Do not actually wait out the grace
-  - Fill the pool with four players that only did `join_room` and never registered candidates. A
-    `host_report` after the grace puts the four into `released`, and a later `join_room` is not
+  - Fill the pool with nine players that only did `join_room` and never registered candidates. A
+    `host_report` after the grace puts the nine into `released`, and a later `join_room` is not
     `room_full`
   - `peer.released` in the log has `by=server`
   - Build the row that registers after the read and before the delete with a delay injection point
@@ -335,8 +335,8 @@ Two clients on different networks obtain each other's endpoints through AWS.
     order with a delay injection point right after the write in the store layer
   - Watch especially for **0 lines when a peer with no candidates is `confirm`ed**. An implementation
     that writes without a condition is caught on that row, and that is the last row of the table
-  - Run the case of five joining at once as well. That table assumes two parties, so it says nothing
-    about how a room with four pairs behaves under a race
+  - Run the case of ten joining at once as well. That table assumes two parties, so it says nothing
+    about how a room with nine pairs behaves under a race
     ([ADR 0008](decisions/0008-star-topology-followup-decisions.md))
 - Until the host confirms, `get_peers` gives that pair `ready: false` and does not carry the peer's
   candidates. An implementation that grants ready from both registrations alone is caught here
@@ -456,7 +456,7 @@ The unit tests in `tests/control/lobby_test.cpp` also cover every combination on
   - The judging axis differs per operation. For `create_room`, check that only one room is created
     (`ROOM` item count 1)
   - For `join_room`, check that the second response has the same `peer_id` and virtual IP as the
-    first. **Also check that the `VIP#` item count is 1.** The pool holds four addresses
+    first. **Also check that the `VIP#` item count is 1.** The pool holds nine addresses
     (`control_plane.md` 2.5), so an implementation that ignores the nonce claims a second address and
     ends with two items
   - The connection refusal and no-answer above, and `unavailable`, happen before the store is
@@ -1150,7 +1150,7 @@ On a single host, packets can be read from the virtual adapter and injected back
   time and check that each fails
 - `ipconfig` shows the virtual adapter and the assigned virtual IP
 - `route print` shows the `10.100.0.0/24` route pointing at the adapter
-- On the same machine, `ping` to an **unassigned** virtual IP (for example `10.100.0.9`) increments
+- On the same machine, `ping` to an **unassigned** virtual IP (for example `10.100.0.11`) increments
   the adapter read counter `adapter_rx`. Hand-building an ICMP reply to that packet and injecting it
   makes `ping` receive a reply (verifies the read/inject path in both directions)
   - The ICMP reply generator goes into the test build only. It sends back what it received, so it is
@@ -1291,8 +1291,8 @@ Two Windows machines communicate using virtual IPs only.
     the host, also check the Minecraft connection
 - **Measure the file list and size when building the Qt distribution for the first time.** Write what `windeployqt` gathered in
   `windows-prereq.md` 4 Qt runtime
-- **Measure whether host shutdown fits inside the OS grace period.** Measure whether the up to four
-  `CLOSE` messages sent per session plus adapter cleanup finish inside 3 seconds. This is measuring,
+- **Measure whether host shutdown fits inside the OS grace period.** Measure whether the `CLOSE`
+  messages sent per session (at most `MAX_PEERS - 1`) plus adapter cleanup finish inside 3 seconds. This is measuring,
   not deciding (`concurrency.md` chapter 7 Shutdown)
   - The console build is measured by closing the console window, via `CTRL_CLOSE_EVENT`
   - The GUI build measures the `WM_ENDSESSION` path with a logoff
@@ -1484,7 +1484,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Control plane TLS and caller authentication | The limits v1 accepts are in [`control_plane.md`](control_plane.md) 1.2 Trust Assumptions |
 | Windows installer | |
 | Automatic reconnection | |
-| Virtual network with 6 or more parties | One room caps at 5 ([ADR 0006](decisions/0006-star-topology-no-relay.md)). See "Stretch 2" below ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) |
+| Virtual network with 11 or more people | One room caps at 10 ([ADR 0006](decisions/0006-star-topology-no-relay.md), [ADR 0047](decisions/0047-room-limit-raised-to-10.md)). The work that raised it from 5 to 10 is "Stretch 2" below ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) |
 | UDP-based game validation | Further proof that the tunnel is game-agnostic |
 | macOS client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting. `platform/posix` is the place macOS would share ([ADR 0035](decisions/0035-linux-console-client.md)) |
 | Mobile client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting |
@@ -1495,7 +1495,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Order | Item | To decide before starting |
 |:---:|------|------------------|
 | 1 | Room admission control | Nothing. ADR 0043 decided it |
-| 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. The new `MAX_PEERS` is decided after measuring |
+| 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. After measuring, ADR 0047 set `MAX_PEERS` to 10 |
 | 3 | GUI polish | The boundary with "advanced GUI" in the [`spec.md`](spec.md) exclusion list. Write it in an ADR |
 | 4 | Encryption and peer authentication | Whether to do it, and the crypto library. The library is a product dependency and needs instructor approval (`spec.md` NFR-5). If not done, go only as far as a design ADR |
 
@@ -1518,7 +1518,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 
 ### Stretch 2: Virtual network with 6 or more parties
 
-The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the criteria, and the rule for choosing the value belong to [ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md).
+The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the criteria, and the rule for choosing the value belong to [ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md). The chosen `M` is 10, and the decision with the added capacity criterion belongs to [ADR 0047](decisions/0047-room-limit-raised-to-10.md).
 
 **Work.**
 
@@ -1531,7 +1531,7 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 
 - The measurement results are judged by ADR 0044's criteria, and that judgment is in `M`'s ADR
 - Client and server unit tests. After the participant pool fills `M - 1` seats, the next join is `room_full`. `ROSTER` encodes and decodes correctly with `M` members
-- Real table. `M - 1` players joining at once all get in within the retries. One room's `Query` RCU is within the provisioned capacity in [`control_plane.md`](control_plane.md) 7.6, or the capacity has been raised
+- Real table. `M - 1` players joining at once all get in within the retries. In the worst minute, with `M - 1` players all waiting for acceptance and polling every 0.5 seconds, reads stay within the table RCU in [`control_plane.md`](control_plane.md) 7.6 (the capacity criterion of [ADR 0047](decisions/0047-room-limit-raised-to-10.md))
 - A `lobby-check` case with capacity `M` in `scripts/test.ps1 -Full`
 - Hole punching is claimed only up to the head count measured with real devices. That field run happens in the stretch field-run batch
 

@@ -10,8 +10,8 @@ ConsistentRead 변이는 요청 인자를 보는 시험(test_read_consistent)이
 최종 일관성 읽기를 드러내서가 아니다 (7.6 로컬 시험의 한계). 9장의 코드 읽기 판정을 대신하지 않는다.
 
 변이로 넣지 않은 것과 이유는 .prime/work/worker-store.md 의 "변이로 넣지 않은 것" 에 있다. 조건의
-attribute_exists(pk) 가 같은 조건의 다른 절 때문에 뜻이 없는 자리(동치 변이)와, 한 방의 항목 20개(ROOM 1,
-PEER# 5, VIP# 5, NAME# 5, PAIR# 4)로는 나지 않는 Query 페이지 넘김이다.
+attribute_exists(pk) 가 같은 조건의 다른 절 때문에 뜻이 없는 자리(동치 변이)와, 한 방의 항목 40개(ROOM 1,
+PEER# 10, VIP# 10, NAME# 10, PAIR# 9)로는 나지 않는 Query 페이지 넘김이다.
 """
 
 T = "tests/test_store.py::"

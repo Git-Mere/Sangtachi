@@ -351,7 +351,7 @@ function Scenario-DepartedNow {
     # 세션이 끝나면 host_report 가 다음 주기를 기다리지 않고 나간다 (control_plane.md 4.6). 정원이 찬 방에서
     # 플레이어 하나가 leave 하면 새 참가가 room_full 이 아니다. 판정은 호스트의 CLOSED 와 서버의
     # peer.released by=host 사이가 20초 이내인 것이다. leave 는 주기 호출의 응답 직후에 친다.
-    $r = New-Room 'dn' 4
+    $r = New-Room 'dn' 9
     $h = $r.host; $p1 = $r.players[0]
     $hm = H-Mark
     if (-not (Wait-Count $script:harness.err $hm (Req 'host_report' '-') 1 35000)) { throw 'no periodic host_report' }
@@ -364,9 +364,9 @@ function Scenario-DepartedNow {
     $sw.Stop()
     Check 'departed-now: the host session ended' $closed
     Check "departed-now: the server released the peer by=host within 20 s of CLOSED ($($sw.ElapsedMilliseconds) ms)" ($released -and $sw.ElapsedMilliseconds -le 20000)
-    $p5 = Start-Client 'dn-p5' @('--name', 'dnP5')
+    $next = Start-Client 'dn-p10' @('--name', 'dnP10')
     $hm = H-Mark
-    Join-Room $p5 $r.room
+    Join-Room $next $r.room
     Check 'departed-now: the next join is answered, not room_full' ((H-Count $hm (Req 'join_room' '-')) -ge 1)
 }
 

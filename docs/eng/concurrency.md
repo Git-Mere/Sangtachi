@@ -429,8 +429,8 @@ list.
   passes. The idle timeout does not stall across a sleep
 - The timer set is small. The table in [`protocol.md`](protocol.md) chapter 11 Timers has no more
   than twenty kinds, and the cap on the number of sessions one process holds is a single digit
-  (`protocol.md` 8.5 Transmit-Side Validation). That holds even with the sessions kept in a terminal state
-  (`protocol.md` 5.6 `CLOSE`, at most `MAX_PEERS - 1`). The number of live deadlines does not exceed the
+  (`protocol.md` 8.5 Transmit-Side Validation). Adding the sessions kept in a terminal state
+  (`protocol.md` 5.6 `CLOSE`, at most `MAX_PEERS - 1`) still keeps it at twenty or below. The number of live deadlines does not exceed the
   product of the two. Every iteration does a linear scan for the earliest deadline. No timer wheel
   is needed.
   - The "expiry value" table in the same chapter (discard list, nonce, probe, `pending_pings`)

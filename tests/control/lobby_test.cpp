@@ -2528,6 +2528,19 @@ TEST_CASE("lobby: host_report interval table") {
     // control_plane.md 4.6 간격. 빈 자리가 있으면 5초, 정원이면 30초. 정원이어도 직전 응답에 ready 가 거짓인 피어가
     // 있거나 보고하지 못한 departed, 수락, 거절이 있으면 5초다. 간격은 송신 때 정한다.
     const auto r = [](std::uint32_t id) { return ready_at(id, ip("10.100.0.3"), "p" + std::to_string(id), 0); };
+    // 21 부터 n 명이 ready 다. 정원은 MAX_PEERS - 1 = 9 명이다.
+    const auto readies = [&](std::uint32_t n) {
+        std::vector<PeerView> out;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            out.push_back(r(21 + i));
+        }
+        return out;
+    };
+    const auto with_request = [&] {
+        auto out = readies(8);
+        out.push_back(unready_named(29, "Dave"));
+        return out;
+    };
     struct Row {
         std::string_view why;
         std::vector<PeerView> peers;
@@ -2535,9 +2548,9 @@ TEST_CASE("lobby: host_report interval table") {
     };
     const Row rows[] = {
         {"empty room", {}, kHostReportOpenMs},
-        {"three ready", {r(21), r(22), r(23)}, kHostReportOpenMs},
-        {"four ready is full", {r(21), r(22), r(23), r(24)}, kHostReportFullMs},
-        {"full with a join request", {r(21), r(22), r(23), unready_named(24, "Dave")}, kHostReportOpenMs},
+        {"eight ready", readies(8), kHostReportOpenMs},
+        {"nine ready is full", readies(9), kHostReportFullMs},
+        {"full with a join request", with_request(), kHostReportOpenMs},
     };
     for (const auto& row : rows) {
         INFO(row.why);
@@ -2553,7 +2566,7 @@ TEST_CASE("lobby: host_report interval table") {
     Sim sim;
     sim.host_settled();
     sim.advance(kHostReportOpenMs);
-    sim.reply(report({r(21), r(22), r(23), r(24)}));
+    sim.reply(report(readies(9)));
     sim.session(21, SessionState::kClosed);  // 정원이고 모두 ready 인 응답 뒤에 끝난다
     REQUIRE(sim.in_flight.has_value());
     CHECK(body_ids(sim.in_flight->body, "departed") == std::vector<std::int64_t>{21});
@@ -2564,7 +2577,7 @@ TEST_CASE("lobby: host_report interval table") {
     CHECK(body_ids(sim.in_flight->body, "departed") == std::vector<std::int64_t>{21});
     CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + kHostReportOpenMs);
     // 보고하면 다시 30초다.
-    sim.reply(report({r(21), r(22), r(23), r(24)}));
+    sim.reply(report(readies(9)));
     sim.advance(kHostReportOpenMs);
     REQUIRE(sim.in_flight.has_value());
     CHECK(sim.timers.at(std::string(kHostReportTimer)) == sim.now + kHostReportFullMs);

@@ -57,7 +57,7 @@ When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued a
 - TLS and caller authentication for control plane calls
 - Windows installer
 - Automatic reconnection
-- Six or more parties in one virtual network
+- Eleven or more people in one virtual network
 - Room admission control: host accept/reject and room lock (FR-17)
 - Validation with a UDP-based game
 - macOS client
@@ -74,7 +74,7 @@ When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued a
 | FR-1 | The client can open a UDP socket with Winsock2 and send to and receive from a specified remote endpoint in both directions. |
 | FR-2 | The client sends a Binding Request to a public STUN server with its own STUN client implementation and decodes `XOR-MAPPED-ADDRESS` to learn its public IP and UDP port. |
 | FR-3 | If the STUN response is missing or malformed, the client does not wait forever; after a timeout it records `STUN_DISCOVERY_FAILED`. |
-| FR-4 | The control plane supports room creation and joining, and assigns each joining peer a unique virtual IP in the `10.100.0.0/24` range. One room holds at most 5 people, and tunnels are formed only between the host and each player. Players do not communicate with each other even over the virtual IP ([ADR 0006](decisions/0006-star-topology-no-relay.md)). |
+| FR-4 | The control plane supports room creation and joining, and assigns each joining peer a unique virtual IP in the `10.100.0.0/24` range. One room holds at most 10 people, and tunnels are formed only between the host and each player. Players do not communicate with each other even over the virtual IP ([ADR 0006](decisions/0006-star-topology-no-relay.md)). |
 | FR-5 | The control plane accepts each peer's candidate endpoints (local, public) and delivers them to the other peers in the same room. The local candidate is used when two peers are on the same LAN. |
 | FR-6 | Clients attempt UDP hole punching toward the exchanged endpoints and establish a direct UDP path without manual port forwarding. Connection establishment is confirmed by **evidence in both directions**. The definition of that evidence is below. |
 | FR-7 | An established session keeps the NAT mapping alive with keepalives and measures RTT with `PING`/`PONG`. Disconnection is judged by an idle timeout (no packets received from the peer), not by transmission failure. |

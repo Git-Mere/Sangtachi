@@ -215,9 +215,9 @@ function Scenario-UpLeaveQuit {
 
     # 미할당 가상 IP 로 ping. 어댑터가 읽고(adapter_rx) 시험 빌드의 ICMP 응답기가 응답을 주입한다.
     $before = Get-Counter $h 'adapter_rx'
-    $replies = Test-Echo '10.100.0.9' 4
+    $replies = Test-Echo '10.100.0.11' 4
     $after = Get-Counter $h 'adapter_rx'
-    Check "up: ping 10.100.0.9 got 4 replies (got $replies)" ($replies -eq 4)
+    Check "up: ping 10.100.0.11 got 4 replies (got $replies)" ($replies -eq 4)
     Check "up: adapter_rx grew by at least 4 ($before -> $after)" ($null -ne $before -and $null -ne $after -and $after - $before -ge 4)
     Check 'up: drop_inject_ring_full is 0' ((Get-Counter $h 'drop_inject_ring_full') -eq 0)
     Check 'up: drop_inject_error is 0' ((Get-Counter $h 'drop_inject_error') -eq 0)
@@ -302,7 +302,7 @@ function Scenario-Crash {
     Check 'crash: the next start opens the adapter again' ((Read-Log $b.err) -match 'INFO adapter\.open ')
     $null = Start-Room $b
     Check 'crash: 10.100.0.1 is assigned again' ((Read-Log $b.err) -match 'INFO adapter\.address virtual_ip=10\.100\.0\.1 ')
-    Check 'crash: ping 10.100.0.9 works again' ((Test-Echo '10.100.0.9' 2) -eq 2)
+    Check 'crash: ping 10.100.0.11 works again' ((Test-Echo '10.100.0.11' 2) -eq 2)
     Quit-Client $b
     Check 'crash: no adapter after the second quit' (Wait-Until { (Get-OurAdapter).Count -eq 0 })
 }

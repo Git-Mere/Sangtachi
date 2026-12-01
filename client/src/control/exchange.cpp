@@ -18,7 +18,7 @@ namespace {
 
 using platform::TcpStatus;
 
-// 한 번에 받는 양의 상한. 응답 전체가 머리 2048 + 본문 4096 이하라 몇 번이면 끝난다.
+// 한 번에 받는 양의 상한. 응답 전체가 머리 2048 + 본문 8192 이하라 몇 번이면 끝난다.
 constexpr std::size_t kChunkBytes = 2048;
 
 ExchangeResult fail(ExchangeStatus status, std::uint32_t os_error = 0) {

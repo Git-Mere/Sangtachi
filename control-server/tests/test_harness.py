@@ -897,7 +897,8 @@ DECODE_CASES = [
     (H.encode_packet(0x03, 1, 1, 0), None),                           # KEEPALIVE 0
     (H.encode_packet(0x04, 1, 1, 0, bytes(1452)), None),              # DATA 상한
     (H.encode_packet(0x04, 1, 1, 0, bytes(19)), "type_length"),       # DATA 하한 아래
-    (H.encode_packet(0x08, 1, 1, 0, bytes(136)), "type_length"),      # ROSTER 상한 위
+    (H.encode_packet(0x08, 1, 1, 0, bytes(265)), None),               # ROSTER 상한
+    (H.encode_packet(0x08, 1, 1, 0, bytes(266)), "type_length"),      # ROSTER 상한 위
 ]
 
 

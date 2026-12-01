@@ -81,12 +81,12 @@ def test_source_budget_counts_every_request_and_refills(lines):
 
     async def go(port):
         out = []
-        for i in range(30):
+        for i in range(54):  # architecture.md 3.4 입력 상한의 RATE_LIMIT_BUCKET
             gc.t += 1  # 전체 상한은 따로 본다. 여기서는 늘 남게 한다
             out.append(await send(port, http(body=b'{"bad":1}' if i % 2 else b"{}")))
         gc.t += 1
         out.append(await send(port, http()))
-        rc.t += 2  # 2초에 1개
+        rc.t += 1.2  # 분당 54 는 약 1.11초에 1개. 1.2초는 1개를 채우고 2개는 못 채운다
         gc.t += 1
         out.append(await send(port, http()))
         gc.t += 1
@@ -94,11 +94,11 @@ def test_source_budget_counts_every_request_and_refills(lines):
         return out
 
     out = asyncio.run(running(server, go))
-    assert [s for s, _ in out[:30]] == [200, 400] * 15  # 성공과 bad_request 둘 다 쓴다
-    assert out[30] == (429, {"ok": False, "error": "rate_limited", "message": "rate_limited"})
-    assert out[31][0] == 200
-    assert out[32][1]["error"] == "rate_limited"
-    assert spy.calls == 31
+    assert [s for s, _ in out[:54]] == [200, 400] * 27  # 성공과 bad_request 둘 다 쓴다
+    assert out[54] == (429, {"ok": False, "error": "rate_limited", "message": "rate_limited"})
+    assert out[55][0] == 200
+    assert out[56][1]["error"] == "rate_limited"
+    assert spy.calls == 55
 
 
 def test_parse_failure_does_not_spend():

@@ -11,7 +11,8 @@
 
 namespace sangtachi::control {
 
-inline constexpr std::size_t kMaxBodyBytes = 4096;          // MAX_BODY_BYTES (3.3)
+inline constexpr std::size_t kMaxBodyBytes = 4096;          // MAX_BODY_BYTES (3.3). 보내는 요청 본문
+inline constexpr std::size_t kMaxResponseBytes = 8192;      // MAX_RESPONSE_BYTES (3.5). 받는 응답 본문
 inline constexpr std::size_t kMaxHeaderBytes = 2048;        // MAX_HEADER_BYTES (3.3). 응답 머리에도 쓴다 (3.5)
 inline constexpr std::size_t kClientJsonMaxDepth = 32;      // CLIENT_JSON_MAX_DEPTH (3.5)
 inline constexpr std::uint32_t kClientConnectTimeoutS = 3;  // CLIENT_CONNECT_TIMEOUT_S (8.2)

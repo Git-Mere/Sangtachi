@@ -37,6 +37,7 @@ using sangtachi::tunnel::HeaderFields;
 using sangtachi::tunnel::HelloPayload;
 using sangtachi::tunnel::is_known_type;
 using sangtachi::tunnel::is_valid_name;
+using sangtachi::tunnel::kRosterMaxPayload;
 using sangtachi::tunnel::Nonce;
 using sangtachi::tunnel::PacketError;
 using sangtachi::tunnel::PacketType;
@@ -399,8 +400,8 @@ std::vector<CommonCase> make_common_cases() {
     bad("roster 0", typed(kRoster, {}), PacketError::kTypeLength);
     bad("roster 15", typed(kRoster, filler(15)), PacketError::kTypeLength);
     ok("roster 16", typed(kRoster, filler(16)));  // 구조는 5.7 이 따로 본다
-    ok("roster 135", typed(kRoster, filler(135)));
-    bad("roster 136", typed(kRoster, filler(136)), PacketError::kTypeLength);
+    ok("roster 265", typed(kRoster, filler(265)));
+    bad("roster 266", typed(kRoster, filler(266)), PacketError::kTypeLength);
 
     // 6번은 1번이 보지 않는 큰 쪽도 막는다. MAX_DATAGRAM 을 넘는 것은 수신 루프가 먼저 버린다.
     bad("data 1453 with 1473 bytes in total", typed(kData, filler(1453)), PacketError::kTypeLength);
@@ -479,7 +480,7 @@ TEST_CASE("packet: payload_length_ok table over every type and length up to 1500
         {PacketType::kHello, 20, 20},  {PacketType::kHelloAck, 20, 20},
         {PacketType::kKeepalive, 0, 0}, {PacketType::kData, 20, 1452},
         {PacketType::kPing, 8, 8},     {PacketType::kPong, 8, 8},
-        {PacketType::kClose, 1, 1},    {PacketType::kRoster, 16, 135},
+        {PacketType::kClose, 1, 1},    {PacketType::kRoster, 16, 265},
     };
     for (const auto& r : table) {
         for (std::size_t len = 0; len <= 1500; ++len) {
@@ -698,8 +699,9 @@ std::vector<RosterCase> make_roster_cases() {
 
     // --- 통과 ---
     ok("one member with a one-letter name is 16 bytes", simple_roster(7, {named("a")}));
-    ok("five members with 16-letter names is 135 bytes",
-       simple_roster(7, {named(k16), named(k16), named(k16), named(k16), named(k16)}));
+    ok("ten members with 16-letter names is 265 bytes",
+       simple_roster(7, {named(k16), named(k16), named(k16), named(k16), named(k16), named(k16), named(k16),
+                         named(k16), named(k16), named(k16)}));
     ok("name length 16", simple_roster(7, {named(k16)}));
     ok("flags 0 is allowed", simple_roster(7, {named("Bob", 0x00)}));
     ok("generation 0 with no prior roster", simple_roster(0, {named("Bob")}));
@@ -721,8 +723,10 @@ std::vector<RosterCase> make_roster_cases() {
     // count 0 이고 머리 5 바이트뿐이면 남는 바이트 검사로는 걸리지 않는다. 8.1 6번이 16 미만을
     // 먼저 막지만 디코더를 따로 불러도 count 하한이 지켜져야 한다.
     bad("count 0 with only the 5-byte head", roster_payload(7, 0, {}), PacketError::kTypeLength);
-    bad("count 6", roster_payload(7, 6, {member(named("a")), member(named("b")), member(named("c")),
-                                         member(named("d")), member(named("e")), member(named("f"))}),
+    bad("count 11", roster_payload(7, 11, {member(named("a")), member(named("b")), member(named("c")),
+                                           member(named("d")), member(named("e")), member(named("f")),
+                                           member(named("g")), member(named("h")), member(named("i")),
+                                           member(named("j")), member(named("k"))}),
         PacketError::kTypeLength);
     bad("count 255", roster_payload(7, 255, {member(named("a"))}), PacketError::kTypeLength);
     {
@@ -799,8 +803,9 @@ std::vector<RosterCase> make_roster_cases() {
     for (const unsigned flags : {0x02u, 0x03u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u, 0xFEu, 0xFFu}) {
         bad("reserved flag bit set", simple_roster(7, {named("Bob", flags)}), PacketError::kRosterFlags);
     }
-    bad("reserved flag bit on the last of five members",
-        simple_roster(7, {named("a"), named("b"), named("c"), named("d"), named("e", 0x81)}),
+    bad("reserved flag bit on the last of ten members",
+        simple_roster(7, {named("a"), named("b"), named("c"), named("d"), named("e"), named("f"), named("g"),
+                          named("h"), named("i"), named("j", 0x81)}),
         PacketError::kRosterFlags);
     bad("bad name on member 1 and bad flags on member 2 is flags first",
         simple_roster(7, {named("B b"), named("Eve", 0x40)}), PacketError::kRosterFlags);
@@ -816,8 +821,9 @@ std::vector<RosterCase> make_roster_cases() {
     bad("DEL", simple_roster(7, {named("A\x7F")}), PacketError::kRosterName);
     bad("hyphen", simple_roster(7, {named("A-b")}), PacketError::kRosterName);
     bad("non-ASCII byte", simple_roster(7, {named("A\xEA\xB0\x80")}), PacketError::kRosterName);
-    bad("bad name on the last of five members",
-        simple_roster(7, {named("a"), named("b"), named("c"), named("d"), named("e e")}),
+    bad("bad name on the last of ten members",
+        simple_roster(7, {named("a"), named("b"), named("c"), named("d"), named("e"), named("f"), named("g"),
+                          named("h"), named("i"), named("j j")}),
         PacketError::kRosterName);
     bad("name with a char just past z", simple_roster(7, {named("a{")}), PacketError::kRosterName);
     bad("name with a char just before 0", simple_roster(7, {named("a/")}), PacketError::kRosterName);
@@ -880,7 +886,7 @@ TEST_CASE("packet: encode_roster golden bytes and round trip", "[packet]") {
     roster.members[0] = make_member(0x0A0B0C0Du, 0x0A640001u, true, "Alice");
     roster.members[1] = make_member(0x11223344u, 0x0A640002u, false, "b");
 
-    std::array<std::byte, 135> out{};
+    std::array<std::byte, kRosterMaxPayload> out{};
     const std::size_t n = encode_roster(roster, out);
     REQUIRE(n == 5 + 15 + 11);
     Bytes want;
@@ -895,21 +901,21 @@ TEST_CASE("packet: encode_roster golden bytes and round trip", "[packet]") {
     CHECK(back.value == roster);
 }
 
-TEST_CASE("packet: encode_roster at the 16 and 135 byte bounds", "[packet]") {
-    std::array<std::byte, 200> out{};
+TEST_CASE("packet: encode_roster at the 16 and 265 byte bounds", "[packet]") {
+    std::array<std::byte, 300> out{};
     Roster one;
     one.count = 1;
     one.members[0] = make_member(1, 2, true, "a");
     CHECK(encode_roster(one, out) == 16);
 
-    Roster five;
-    five.count = 5;
-    for (std::size_t i = 0; i < 5; ++i) {
-        five.members[i] = make_member(static_cast<std::uint32_t>(i), 0, false, k16);
+    Roster ten;
+    ten.count = 10;
+    for (std::size_t i = 0; i < 10; ++i) {
+        ten.members[i] = make_member(static_cast<std::uint32_t>(i), 0, false, k16);
     }
-    CHECK(encode_roster(five, out) == 135);
-    std::array<std::byte, 134> small{};
-    CHECK(encode_roster(five, small) == 0);
+    CHECK(encode_roster(ten, out) == 265);
+    std::array<std::byte, 264> small{};
+    CHECK(encode_roster(ten, small) == 0);
 }
 
 TEST_CASE("packet: encode_roster refuses what the receiver would drop", "[packet]") {
@@ -928,12 +934,12 @@ TEST_CASE("packet: encode_roster refuses what the receiver would drop", "[packet
     zero.count = 0;
     CHECK(encode_roster(zero, out) == 0);
 
-    Roster six;
-    six.count = 6;
-    for (auto& m : six.members) {
+    Roster eleven;
+    eleven.count = 11;
+    for (auto& m : eleven.members) {
         m = make_member(1, 1, true, "a");
     }
-    CHECK(encode_roster(six, out) == 0);
+    CHECK(encode_roster(eleven, out) == 0);
 
     Roster empty_name;
     empty_name.count = 1;

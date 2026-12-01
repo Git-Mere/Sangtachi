@@ -7,7 +7,7 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 는 끝났다. 스트레치 1 방 참가 통제는 제어 서버 배포까지 끝났다. 실측이 남았다. 스트레치 2 는 `M = 10` 변경과 배포가 남았다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 는 끝났다. 스트레치 1 방 참가 통제는 제어 서버 배포까지 끝났다. 실측이 남았다. 스트레치 2 는 `M = 10` 배포와 재측정이 남았다 |
 | 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 스트레치 1 실측 한 번. 스트레치 2~4 실측과 모아 한 번에 한다 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
@@ -17,7 +17,8 @@
 | 무엇 | 누가 | 메모 |
 |------|------|------|
 | 스트레치 1 실측 | 소유자와 에이전트 | 스트레치 2~4 중 할 수 있는 것을 마친 뒤 그 실측과 같이 한다. 절차는 `field-test/required-test.md` "다음에 할 것", 판정은 `roadmap.md` "스트레치 1" 검증의 실측 두 항목이다 |
-| 스트레치 2 `M = 10` 과 쓰기 줄이기 배포 | 에이전트, 소유자 승인 | 소유자가 Always Free 한도를 지키기로 해 `M` 은 10 이다(측정은 `commit_history/2026-12-01/01`). 남은 것: `M = 10` ADR 0047 과 `protocol.md` 3장부터 상수 변경(영향 목록은 git 이 무시하는 `.prime/s2/maxpeers-inventory.md`. 클라이언트 응답 상한을 요청 상한과 나눠 8192, 텔레메트리 출발지 예산 54, `verify.py` 플레이어 상한 9, 정원 10 `lobby-check` 사례), 그 뒤 제어·텔레메트리 서버 배포(소유자 승인)와 10명 실제 테이블 재측정(ADR 0046 효과 확인. 측정 스크립트는 `.prime/s2/ec2b/`) |
+| `adapter-check.ps1` 의 `10.100.0.11` ping | 소유자 | 관리자 셸이 필요해 `M = 10` 커밋 전에 돌리지 못했다. 관리자 PowerShell 에서 DynamoDB local 을 띄우고 `pwsh -NoProfile -File scripts/adapter-check.ps1` 를 돌린다 |
+| 스트레치 2 배포와 10명 재측정 | 에이전트, 소유자 승인 | 제어 서버와 텔레메트리 서버를 배포한다(소유자 승인). 10명 방을 실제 테이블에서 다시 재 ADR 0046 효과(쓰기 줄어듦, 수락이 몰릴 때 참가 충돌 줄어듦)를 확인한다. 측정 스크립트는 `.prime/s2/ec2b/`(`poll1.py real 5 9 0.5`, `poll1.py worst 2 9 0.5`, `realtable.py --players 9 --spread-s 10 --skip-query`), 측정용 서버 사본은 `MAX_PEERS` 만 바꾸고 루프백에만 묶는다. 결과를 ADR 0047 의 검증으로 `roadmap.md` 스트레치 2 를 닫는다 |
 | 스트레치 3~4 의 착수 | 에이전트 | 순서와 착수 전에 정할 것은 `roadmap.md` 스트레치 목표가 갖는다. GUI 와 암호화 설계안 초안은 git 이 무시하는 `.prime/stretch-plan.md` 3~4절에 있다. 그 항목을 문서에 옮기면 초안을 버린다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.

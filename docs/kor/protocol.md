@@ -17,7 +17,7 @@
 | 외부 전송 | IPv4 UDP만 |
 | 내부 페이로드 | IPv4 패킷만. 내부 IPv6는 폐기하고 카운터 증가 |
 | 바이트 오더 | 모든 다중 바이트 정수는 **빅엔디안** |
-| 피어 수 | 한 방에 최대 5 피어. 호스트 하나와 플레이어 넷이고 터널은 호스트와 각 플레이어의 쌍이다 |
+| 피어 수 | 한 방에 최대 10 피어. 호스트 하나와 플레이어 아홉이고 터널은 호스트와 각 플레이어의 쌍이다 |
 | 암호화 | 없음 (2장) |
 
 IPv6 지원은 v2 이후다. v1은 `AF_INET`으로만 소켓을 열고 STUN 서버도 IPv4로만 해석한다.
@@ -38,7 +38,7 @@ IPv6 지원은 v2 이후다. v1은 `AF_INET`으로만 소켓을 열고 STUN 서�
 **위조 `HELLO`로 세션 재협상을 유도하는 것은 전제가 더 약하다. `peer_id`만 있으면 된다.**
 재협상의 계기는 "고정된 epoch와 다른 `HELLO`"이므로(9.3) 공격자는 epoch를 알 필요가 없고
 아무 값이나 넣으면 된다. `HELLO`가 통과해야 하는 나머지는 `virtual_ip` 일치(5.1)뿐인데 그
-값은 `10.100.0.1`부터 `10.100.0.5`까지 다섯 중 하나라 예측 가능하다.
+값은 `10.100.0.1`부터 `10.100.0.10`까지 열 중 하나라 예측 가능하다.
 
 **한 발로 양쪽 세션이 끝난다. 확정이다.** 경로는 넷이다.
 
@@ -89,7 +89,7 @@ constexpr size_t   MAX_INNER      = 1452;
 constexpr size_t   MAX_DATAGRAM   = HEADER_SIZE + MAX_INNER;   // 1472
 constexpr uint32_t STUN_COOKIE    = 0x2112A442;                // RFC 5389
 constexpr size_t   MAX_CANDIDATES = 8;                         // 피어당 상한
-constexpr size_t   MAX_PEERS      = 5;                         // 한 방의 인원. 5.7 ROSTER 의 상한이기도 하다
+constexpr size_t   MAX_PEERS      = 10;                        // 한 방의 인원. 5.7 ROSTER 의 상한이기도 하다
 constexpr size_t   MAX_NAME_LEN   = 16;                        // 표시 이름 바이트 상한. 형식은 control_plane.md 2.7
 constexpr size_t   REPLAY_WINDOW  = 64;                        // 4.5. seen_bits 폭과 같이 움직인다
 constexpr size_t   MAX_PENDING_PINGS   = 16;
@@ -330,7 +330,7 @@ expected = position - baseline
 | `0x05` | `PING` | 8 | RTT 측정 요청 |
 | `0x06` | `PONG` | 8 | RTT 측정 응답 |
 | `0x07` | `CLOSE` | 1 | 정상 종료 통지 |
-| `0x08` | `ROSTER` | 16 ~ 135 | 방 명부와 멤버의 이름과 연결 상태. 호스트만 보낸다 |
+| `0x08` | `ROSTER` | 16 ~ 265 | 방 명부와 멤버의 이름과 연결 상태. 호스트만 보낸다 |
 
 목록에 없는 값은 폐기하고 `drop_unknown_type`을 올린다.
 
@@ -408,7 +408,7 @@ pending_pings[id] = steady_clock::now();
 - 남긴 세션은 8.5 의 세션 상한에 들지 않는다. 라우팅 칸은 위대로 즉시 비운다
 
 > **왜 2분인가.** 우리 `CLOSE` 가 유실되면 상대는 유휴 타임아웃 50초까지 보낸다. 2분은 그 구간을
-> 덮고, 4.3 폐기 목록 항목과 같은 값이다. 상한은 방에 들고 나는 일이 잦아도 세션 수가 한 자릿수를
+> 덮고, 4.3 폐기 목록 항목과 같은 값이다. 상한은 방에 들고 나는 일이 잦아도 세션 수가 스물을
 > 넘지 않게 한다.
 
 **우리가 `CLOSE`를 보낸 세션도 `CLOSED`로 전이한다. 송신 성공 여부와 무관하다.** 보내지
@@ -462,12 +462,12 @@ pending_pings[id] = steady_clock::now();
 
 ---
 
-### 5.7 ROSTER (16 ~ 135바이트)
+### 5.7 ROSTER (16 ~ 265바이트)
 
 ```text
  오프셋  크기  필드         설명
    0      4   generation   uint32. 방을 세울 때 0. 호스트가 명부를 바꿀 때마다 1 올린다
-   4      1   count        멤버 수. 1 이상 MAX_PEERS(5) 이하
+   4      1   count        멤버 수. 1 이상 MAX_PEERS(10) 이하
    5     가변  members      멤버 n개. 아래 배치를 빈틈없이 잇는다
 
  멤버 하나 (11 ~ 26바이트)
@@ -479,7 +479,7 @@ pending_pings[id] = steady_clock::now();
 ```
 
 멤버 하나의 길이는 `10 + name_len` 이고 페이로드 길이는 `5` 에 멤버 길이를 모두 더한 값이다. 가장
-짧은 것은 멤버 하나에 한 글자 이름인 16바이트이고, 가장 긴 것은 멤버 다섯에 16자 이름인 135바이트다.
+짧은 것은 멤버 하나에 한 글자 이름인 16바이트이고, 가장 긴 것은 멤버 열에 16자 이름인 265바이트다.
 
 **`name` 은 그 멤버가 제어 평면에 등록한 표시 이름이다.** 형식은
 [`control_plane.md`](control_plane.md) 2.7 `name` 이 정한다. 호스트는 `host_report` 응답으로 받은
@@ -715,7 +715,7 @@ WSAIoctl(sock, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr
 | 3 | `version == TUNNEL_VERSION` | `drop_version` |
 | 4 | `type`이 5장 목록에 있음 | `drop_unknown_type` |
 | 5 | `payload_length == len - HEADER_SIZE` | `drop_length` |
-| 6 | 타입별 길이 규정 충족: `HELLO`/`HELLO_ACK` 정확히 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1452, `ROSTER` 16~135 (구조는 5.7 수신 검증의 2번이 따로 본다) | `drop_type_length` |
+| 6 | 타입별 길이 규정 충족: `HELLO`/`HELLO_ACK` 정확히 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1452, `ROSTER` 16~265 (구조는 5.7 수신 검증의 2번이 따로 본다) | `drop_type_length` |
 | 7 | `peer_id`가 세션이 있는 피어의 ID와 일치 (5.7) | `drop_unknown_peer` |
 | 8 | `session_epoch`가 폐기 목록에 없음 | `drop_retired_epoch` |
 
@@ -825,12 +825,12 @@ Wintun 읽기이고, 그 전에는 시험이 만드는 합성 패킷이다. 검�
 `MAX_PEERS - 1` 개 가진다([ADR 0006](decisions/0006-무중계-스타-토폴로지.md) 결정 3). 종료 상태로 남긴
 세션은 라우팅 칸이 없으므로 여기서 고르지 않는다(5.6 `CLOSE`).
 
-**라우팅 표는 6칸 고정 배열이다.** 인덱스는 목적지 가상 IP 의 마지막 옥텟이고 값은 세션이다.
+**라우팅 표는 11칸 고정 배열이다.** 인덱스는 목적지 가상 IP 의 마지막 옥텟이고 값은 세션이다.
 조회는 두 단계다.
 
 | 단계 | 하는 일 |
 |:----:|---------|
-| 1 | 목적지가 `10.100.0.0/24` 안이고 마지막 옥텟이 1 이상 `MAX_PEERS`(5) 이하인지 본다 |
+| 1 | 목적지가 `10.100.0.0/24` 안이고 마지막 옥텟이 1 이상 `MAX_PEERS`(10) 이하인지 본다 |
 | 2 | 그 옥텟을 인덱스로 칸을 읽는다. 비어 있으면 경로 없음이다 |
 
 **케이스 표.**
@@ -842,7 +842,7 @@ Wintun 읽기이고, 그 전에는 시험이 만드는 합성 패킷이다. 검�
 | 자신의 가상 IP | 통과 | **영구 빈 칸** | `tx_drop_no_route` |
 | 다른 플레이어의 가상 IP (플레이어가 송신) | 통과 | 빈 칸 | `tx_drop_no_route` |
 | `10.100.0.0` | 차단 (옥텟 0) | 읽지 않는다 | `tx_drop_no_route` |
-| `10.100.0.6` ~ `10.100.0.254` | 차단 (범위 밖) | 읽지 않는다 | `tx_drop_no_route` |
+| `10.100.0.11` ~ `10.100.0.254` | 차단 (범위 밖) | 읽지 않는다 | `tx_drop_no_route` |
 | `8.8.8.8` | 차단 (대역 밖) | 읽지 않는다 | `tx_drop_no_route` |
 | `10.100.0.255`, `224.0.0.1`, `255.255.255.255` | 조회하지 않는다 | 읽지 않는다 | `tx_drop_not_unicast` |
 
@@ -1823,7 +1823,7 @@ FINGERPRINT, MESSAGE-INTEGRITY, 인증, TURN, ICE 절차는 구현하지 않는�
 - `pending_pings` 상한과 정리
 - 13장 STUN 범위
 - 5.4 `DATA` 타입, 8.4 내부 검증(검사 9~15), 8.5 송신 측 검증 전부
-- 8.5 라우팅 표. 6칸 고정 배열, 두 단계 조회, 케이스 표 전 행
+- 8.5 라우팅 표. 11칸 고정 배열, 두 단계 조회, 케이스 표 전 행
 - 5.7 `ROSTER` 송수신. 방향·구조·`generation`·예약 비트·이름 검사와 전용 카운터 넷
 - 5.7 `ROSTER` 송신 시점 셋 (변경 즉시, 5초 2회, 15초 주기)
 - 4.5 손실 집계. 상대의 연결 신호로 시작하는 것, `baseline`과 `pkt_pos`로 재정렬을 손실로 세지 않는 것, 재협상 구간의 세션 합계

@@ -53,7 +53,8 @@ if (-not (Test-Path -LiteralPath $py -PathType Leaf)) {
 }
 
 $scenarioNames = @('no-role', 'bad-room-join', 'rejoin', 'name', 'in-room', 'leave-pending', 'host-report-stop',
-    'host-report-rate', 'retry-definite', 'retry-transient', 'retry-after-commit', 'loop-alive', 'stun', 'admission')
+    'host-report-rate', 'retry-definite', 'retry-transient', 'retry-after-commit', 'loop-alive', 'stun', 'admission',
+    'full-room')
 # pwsh -File 은 쉼표 목록을 문자열 하나로 넘긴다. 여기서 가른다.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($n in $Only) {
@@ -622,6 +623,41 @@ function Scenario-Admission {
     Check 'window: no FAIL line on the player' ((Get-Count $l.out $lo '^FAIL ') -eq 0)
 }
 
+function Scenario-FullRoom {
+    # 정원 (roadmap.md 스트레치 2 검증의 lobby-check 정원 M 사례, protocol.md 3장 MAX_PEERS, control_plane.md 2.5
+    # 가상 IP 풀). 호스트 하나와 플레이어 아홉이 들어와 수락받으면 열한 번째 참가는 room_full 이다.
+    $hostC = Start-Client 'full-host' @('--name', 'fullH')
+    $room = Start-Room $hostC
+    $players = @()
+    for ($i = 1; $i -le 9; $i++) { $players += Start-Client "full-p$i" @('--name', "fullP$i") }
+    $hm = Get-Mark $hostC.err
+    $pms = @($players | ForEach-Object { Get-Mark $_.err })
+    foreach ($p in $players) { Send-Line $p "join $room" }
+    foreach ($p in $players) {
+        if (-not (Approve-Join $hostC $p $hm)) { throw "$($p.name): the host did not see the join request" }
+    }
+    for ($i = 0; $i -lt $players.Count; $i++) {
+        Check "full room: player $($i + 1) gets the host candidates after approve" (Wait-Count $players[$i].err $pms[$i] 'control\.peers ' 1 15000)
+    }
+    $state = Invoke-Admin "room id=$room"
+    $want = (1..10 | ForEach-Object { "10.100.0.$_" } | Sort-Object) -join ','
+    $got = (@($state.vips) | ForEach-Object { $_.virtual_ip } | Sort-Object) -join ','
+    Check "full room: ten peers hold 10.100.0.1 to 10.100.0.10 (got $got)" ((@($state.peers).Count -eq 10) -and ($got -eq $want))
+
+    $x = Start-Client 'full-p10' @('--name', 'fullP10')
+    $hm = Get-Mark $hostC.err
+    $sm = H-Mark
+    $xo = Get-Mark $x.out
+    $xe = Get-Mark $x.err
+    Send-Line $x "join $room"
+    Check 'full room: the eleventh join is refused with room_full' (Wait-Count $script:harness.err $sm (Req 'join_room' 'room_full') 1 5000)
+    Check 'full room: one FAIL CONTROL_PLANE_EXCHANGE_FAILED line' (Wait-Count $x.out $xo $failCpef 1 5000)
+    Check 'full room: the client logs error=room_full' (Wait-Count $x.err $xe 'control\.result op=join_room ok=false error=room_full' 1 5000)
+    Start-Sleep -Milliseconds 1500
+    Check 'full room: exactly one join_room (no retry)' ((H-Count $sm (Req 'join_room')) -eq 1)
+    Check 'full room: the host sees no join request for it' ((Get-Count $hostC.err $hm 'admission\.request ') -eq 0)
+}
+
 # ---------------------------------------------------------------- 실행
 
 try {
@@ -637,7 +673,7 @@ try {
             'host-report-stop' = { Scenario-HostReportStop }; 'host-report-rate' = { Scenario-HostReportRate }
             'retry-definite' = { Scenario-RetryDefinite }; 'retry-transient' = { Scenario-RetryTransient }
             'retry-after-commit' = { Scenario-RetryAfterCommit }; 'loop-alive' = { Scenario-LoopAlive }; 'stun' = { Scenario-Stun }
-            'admission' = { Scenario-Admission }
+            'admission' = { Scenario-Admission }; 'full-room' = { Scenario-FullRoom }
         }
         foreach ($name in $plan.Keys) {
             if ($Only.Count -and $Only -notcontains $name) { continue }

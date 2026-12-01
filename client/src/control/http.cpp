@@ -66,7 +66,7 @@ bool status_line_ok(std::string_view line) noexcept {
     return rest.size() == 3 || rest[3] == ' ';
 }
 
-// 3.3 `Content-Length` 값. 콜론 뒤 공백 하나를 떼고 ^[0-9]+$. 상한을 넘으면 더 세지 않는다.
+// 3.3 `Content-Length` 값. 콜론 뒤 공백 하나를 떼고 ^[0-9]+$. 응답 본문 상한(3.5 의 4)을 넘으면 더 세지 않는다.
 // 정수 변환 함수에 맡기지 않는다 (3.3 표).
 struct LengthValue {
     bool syntax_ok = false;
@@ -89,7 +89,7 @@ LengthValue parse_length(std::string_view raw) noexcept {
         }
         if (!out.over_limit) {
             out.value = out.value * 10 + static_cast<std::size_t>(c - '0');
-            if (out.value > kMaxBodyBytes) {
+            if (out.value > kMaxResponseBytes) {
                 out.over_limit = true;
             }
         }

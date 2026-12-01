@@ -781,8 +781,8 @@ SCENARIOS = [
      "않는다 (디렉터 결정, 리뷰 b1)"},
     {"id": "departed-race-released-once", "note": "4.6 released 는 실제로 지운 것이다. 읽은 뒤 지우기 전에 다른 요청이 "
      "먼저 지웠으면 담지 않는다"},
-    {"id": "server-reclaim-pool-refill", "note": "join_room 만 하고 후보를 등록하지 않은 플레이어 넷으로 풀을 채운다. "
-     "유예가 지난 뒤의 host_report 가 넷을 released 에 담고, 그 뒤의 join_room 이 room_full 이 아니다. "
+    {"id": "server-reclaim-pool-refill", "note": "join_room 만 하고 후보를 등록하지 않은 플레이어 아홉으로 풀을 채운다. "
+     "유예가 지난 뒤의 host_report 가 아홉을 released 에 담고, 그 뒤의 join_room 이 room_full 이 아니다. "
      "peer.released 가 by=server 다"},
     {"id": "register-after-reclaim", "note": "register_candidate 가 토큰 검사를 통과한 뒤 쓰기 전에 회수가 먼저 커밋되면 "
      "unauthorized 이고, 지워진 PEER# 가 되살아나지 않는다"},
@@ -1643,17 +1643,17 @@ def test_nonce_replay(env, case):
 
 
 # ---------------------------------------------------------------------------
-# 스트레스 시험. 출처는 roadmap.md Phase 3 검증의 "두 피어가 동시에 참가해도 가상 IP 가 겹치지 않음" 과 "다섯이
+# 스트레스 시험. 출처는 roadmap.md Phase 3 검증의 "두 피어가 동시에 참가해도 가상 IP 가 겹치지 않음" 과 "열이
 # 동시에 참가하는 경우" 다. 겹침은 스레드 시작이 아니라 저장소 경계에서 만든다. 읽기를 마친 스레드가 장벽에서
 # 서로를 기다린 뒤에야 쓴다. 그 겹침이 실제로 일어났는지(모두 같은 상태를 읽고 쓰기를 시도했는지)를 단언한다.
 # internal 은 상한 있는 백오프로 다시 보낸다. 변이의 kills 는 이 표에 걸지 않는다. 결정적 경합은 CANCEL_ACTIONS
 # 의 vip-race 와 nonce-join, test_host_report.py 의 test_confirm_race_concurrent_host_report 가 본다.
 # ---------------------------------------------------------------------------
 STRESS = [
-    {"id": "five-joins", "note": "다섯이 같은 방 상태(ROOM)를 읽은 뒤 동시에 쓴다. 넷이 서로 다른 주소를 받고 하나가 "
-     "room_full 이다. 다섯 모두 첫 시도가 10.100.0.2 였다"},
-    {"id": "four-host-reports-confirm", "note": "넷이 PAIR# 가 하나도 없는 방을 읽은 뒤 동시에 네 쌍을 확인한다. pair.ready "
-     "가 쌍마다 정확히 한 줄이다"},
+    {"id": "full-pool-joins", "note": "풀 크기보다 하나 많은 열이 같은 방 상태(ROOM)를 읽은 뒤 동시에 쓴다. 아홉이 서로 "
+     "다른 주소를 받고 하나가 room_full 이다. 열 모두 첫 시도가 10.100.0.2 였다"},
+    {"id": "four-host-reports-confirm", "note": "host_report 넷이 PAIR# 가 하나도 없는 방을 읽은 뒤 동시에 모든 쌍(아홉)을 "
+     "확인한다. pair.ready 가 쌍마다 정확히 한 줄이다"},
 ]
 
 
@@ -1681,16 +1681,17 @@ def gate_first_calls(monkeypatch, obj, name, parties, when=lambda *a, **k: True)
 @pytest.mark.parametrize("case", STRESS, ids=[c["id"] for c in STRESS])
 def test_stress(env, case, monkeypatch):
     host = env.create()
-    if case["id"] == "five-joins":
-        nonces = [env.nonce() for _ in range(5)]
+    if case["id"] == "full-pool-joins":
+        joiners = len(POOL) + 1
+        nonces = [env.nonce() for _ in range(joiners)]
         env.writes.clear()
-        gate_first_calls(monkeypatch, env.store, "query_room", 5)
-        results = run_threads(5, lambda i: retry_internal(lambda: env.join(host, nonces[i])))
+        gate_first_calls(monkeypatch, env.store, "query_room", joiners)
+        results = run_threads(joiners, lambda i: retry_internal(lambda: env.join(host, nonces[i])))
         joined = [r for r in results if isinstance(r, dict)]
-        assert sorted(r["virtual_ip"] for r in joined) == POOL
+        assert sorted(r["virtual_ip"] for r in joined) == sorted(POOL)
         assert [r for r in results if not isinstance(r, dict)] == ["room_full"]
         assert len({r["peer_id"] for r in joined}) == len(POOL)
-        assert env.labels("join_room").count(f"VIP#{POOL[0]}") >= 5      # 겹침이 실제로 일어났다
+        assert env.labels("join_room").count(f"VIP#{POOL[0]}") >= joiners  # 겹침이 실제로 일어났다
         vips = [sk for sk in env.sks(host["room_id"]) if sk.startswith("VIP#")]
         assert sorted(vips) == sorted(["VIP#10.100.0.1"] + [f"VIP#{ip}" for ip in POOL])
         assert len(env.events("vip.claimed")) == len(POOL)
@@ -1704,13 +1705,19 @@ def test_stress(env, case, monkeypatch):
         gate_first_calls(monkeypatch, env.store, "query_room", 4, when=lambda *a, **k: k.get("lenient") is True)
         results = run_threads(4, lambda i: retry_internal(lambda: env.report(host, confirm=ids_)))
         assert all(isinstance(r, dict) for r in results), results
-        assert len(env.labels("confirm_pair")) >= 4 * len(POOL)           # 넷 모두 PAIR# 없음을 읽고 썼다
+        assert len(env.labels("confirm_pair")) >= 4 * len(POOL)           # host_report 넷 모두 PAIR# 없음을 읽고 썼다
         confirmed = [x for r in results for x in r["confirmed"]]
         assert sorted(confirmed) == sorted(ids_)
         assert sorted(env.events("pair.ready")) == sorted(
             f"INFO pair.ready host_peer_id={host['peer_id']} peer_id={x} punch_delay_ms={PUNCH_DELAY_MS}" for x in ids_)
         final = env.report(host)
         assert all(p["ready"] for p in final["peers"]) and len(final["peers"]) == len(POOL)
+
+
+def test_pool_matches_the_documents():
+    # 다른 시험은 POOL 을 MAX_PEERS 로 만들므로 값이 바뀌어도 통과한다. 값 자체는 여기서 본다 (protocol.md 3장, control_plane.md 2.5).
+    assert MAX_PEERS == 10
+    assert POOL[0] == "10.100.0.2" and POOL[-1] == "10.100.0.10" and len(POOL) == 9
 
 
 def test_every_table_has_ids():

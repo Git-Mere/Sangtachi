@@ -84,7 +84,7 @@ Roster RosterPublisher::build(const Connected& connected) const {
         members.push_back(member(p, is_connected(p.peer_id)));
     }
     Roster r;
-    // 다섯을 넘으면 count 를 그대로 적는다. encode_roster 가 거절해 보내지 않는다 (머리 표).
+    // MAX_PEERS 를 넘으면 count 를 그대로 적는다. encode_roster 가 거절해 보내지 않는다 (머리 표).
     r.count = static_cast<std::uint8_t>(std::min<std::size_t>(members.size(), 255));
     for (std::size_t i = 0; i < members.size() && i < r.members.size(); ++i) {
         r.members[i] = members[i];

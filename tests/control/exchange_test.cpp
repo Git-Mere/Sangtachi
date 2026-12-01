@@ -1,5 +1,6 @@
 #include "sangtachi/control/exchange.hpp"
 
+#include "sangtachi/control/constants.hpp"
 #include "sangtachi/control/http.hpp"
 #include "sangtachi/network/endpoint.hpp"
 #include "sangtachi/network/wsa.hpp"
@@ -19,6 +20,7 @@
 // 본다. 시간 제한은 짧은 값을 넣어 돌리고, 문서의 기본값(3초)으로 도는 케이스는 하나만 둔다.
 
 using sangtachi::control::exchange;
+using sangtachi::control::kMaxResponseBytes;
 using sangtachi::control::ExchangeResult;
 using sangtachi::control::ExchangeStatus;
 using sangtachi::control::ExchangeTimeouts;
@@ -145,9 +147,24 @@ TEST_CASE("exchange: an oversized head is a bad response", "[control][exchange]"
     REQUIRE(r.frame_error == sangtachi::control::http::ResponseError::kHeaderTooLarge);
 }
 
-TEST_CASE("exchange: a body over MAX_BODY_BYTES is a bad response", "[control][exchange]") {
+TEST_CASE("exchange: a body at MAX_RESPONSE_BYTES is returned whole", "[control][exchange]") {
+    // 응답 상한은 요청 상한(MAX_BODY_BYTES)보다 크다(control_plane.md 3.5 의 4).
     const WsaContext wsa;
-    Script script{"HTTP/1.1 200 OK\r\nContent-Length: 4097\r\n\r\n" + std::string(4097, '1')};
+    const std::string body = "{\"pad\":\"" + std::string(kMaxResponseBytes - 10, 'a') + "\"}";
+    REQUIRE(body.size() == kMaxResponseBytes);
+    LoopbackServer server({Script{http_reply(body)}});
+
+    const ExchangeResult r =
+        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+    REQUIRE(r.status == ExchangeStatus::kComplete);
+    REQUIRE(r.response == http_reply(body));
+}
+
+TEST_CASE("exchange: a body over MAX_RESPONSE_BYTES is a bad response", "[control][exchange]") {
+    const WsaContext wsa;
+    const std::string over = std::to_string(kMaxResponseBytes + 1);
+    Script script{"HTTP/1.1 200 OK\r\nContent-Length: " + over + "\r\n\r\n" +
+                  std::string(kMaxResponseBytes + 1, '1')};
     script.hold_ms = 2000;
     LoopbackServer server({script});
 

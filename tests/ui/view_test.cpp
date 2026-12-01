@@ -148,8 +148,10 @@ TEST_CASE("view: join requests keep their order and the buttons send the room co
     ScreenState s;
     set_requests(s, {{21, "Bob"}, {22, "carol_16_chars_x"}});
     CHECK(request_names(s) == std::vector<std::string>{"Bob", "carol_16_chars_x"});
-    set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}});
-    CHECK(request_names(s).size() == 4);  // MAX_PEERS - 1 을 넘는 것은 싣지 않는다
+    set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}, {6, "f"}, {7, "g"}, {8, "h"}, {9, "i"}});
+    CHECK(request_names(s).size() == 9);  // MAX_PEERS - 1 까지는 싣는다
+    set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}, {6, "f"}, {7, "g"}, {8, "h"}, {9, "i"}, {10, "j"}});
+    CHECK(request_names(s).size() == 9);  // MAX_PEERS - 1 을 넘는 것은 싣지 않는다
     set_requests(s, {});
     CHECK(request_names(s).empty());
 
@@ -197,24 +199,24 @@ TEST_CASE("view: a member row shows the name, the virtual IP and bit 0", "[ui][v
 }
 
 TEST_CASE("view: MAX_PEERS members with 16 byte names all show, more are cut", "[ui][view]") {
-    // 경계: 다섯 명과 16 바이트 이름은 그대로. 호스트가 정한 명부가 다섯을 넘으면(roster_publisher) 다섯만 싣는다.
+    // 경계: 열 명과 16 바이트 이름은 그대로. 호스트가 정한 명부가 열을 넘으면(roster_publisher) 열만 싣는다.
     sangtachi::tunnel::Roster r;
-    r.count = 6;  // 배열은 다섯 칸이다
-    for (std::uint32_t i = 0; i < 5; ++i) {
+    r.count = 11;  // 배열은 열 칸이다
+    for (std::uint32_t i = 0; i < 10; ++i) {
         r.members[i] = member(100 + i, 0x0A640001u + i, "abcdefghijklmno" + std::to_string(i), i % 2 == 0);
     }
     ScreenState s = ready_lobby();
     s.in_lobby = false;
-    s.own_peer_id = 104;
+    s.own_peer_id = 109;
     set_members(s, &r);
-    REQUIRE(s.member_count == 5);
+    REQUIRE(s.member_count == 10);
     const auto rows = member_rows(s);
-    REQUIRE(rows.size() == 5);
+    REQUIRE(rows.size() == 10);
     CHECK(rows[0].name == "abcdefghijklmno0");
-    CHECK(rows[4].name == "abcdefghijklmno4 (you)");
-    CHECK(rows[4].virtual_ip == "10.100.0.5");
-    CHECK(rows[4].state == "Connected");
-    CHECK(rows[3].state == "Not connected");
+    CHECK(rows[9].name == "abcdefghijklmno9 (you)");
+    CHECK(rows[9].virtual_ip == "10.100.0.10");
+    CHECK(rows[9].state == "Not connected");
+    CHECK(rows[8].state == "Connected");
     // 명부가 없으면 비운다
     set_members(s, nullptr);
     CHECK(s.member_count == 0);
@@ -222,7 +224,7 @@ TEST_CASE("view: MAX_PEERS members with 16 byte names all show, more are cut", "
     CHECK(s == [] {
         ScreenState e = ready_lobby();
         e.in_lobby = false;
-        e.own_peer_id = 104;
+        e.own_peer_id = 109;
         return e;
     }());
 }

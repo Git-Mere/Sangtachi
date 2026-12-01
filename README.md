@@ -24,7 +24,7 @@ Hosting a game server for friends usually means router port forwarding and knowi
 
 - **Rooms with a code.** The host creates a room in the GUI and shares a 6-character code. Players join with the code and a display name.
 - **Member list.** Every member sees each player's name and connection status, pushed by the host over the tunnel.
-- **Up to 5 people per room** in a star topology: the host runs the game server and keeps one tunnel to each player ([ADR 0006](docs/eng/decisions/0006-star-topology-no-relay.md)).
+- **Up to 10 people per room** in a star topology: the host runs the game server and keeps one tunnel to each player ([ADR 0006](docs/eng/decisions/0006-star-topology-no-relay.md)).
 - **Clear failure codes** at each stage: `STUN_DISCOVERY_FAILED`, `CONTROL_PLANE_EXCHANGE_FAILED`, `HOLE_PUNCH_TIMEOUT`, `PEER_HANDSHAKE_FAILED`, `TUNNEL_DROPPED`.
 - **Windows GUI and console, plus a Linux console client** (Ubuntu 24.04+) that joins the same rooms as Windows clients.
 - **Game-agnostic tunnel.** It carries plain IPv4 packets and has no Minecraft-specific code.

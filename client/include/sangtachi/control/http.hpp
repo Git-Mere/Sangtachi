@@ -21,7 +21,7 @@
 // | 6 | `Content-Length` 가 있다 | `kMissingContentLength` | 4 |
 // | 7 | `Content-Length` 가 하나다 | `kDuplicateContentLength` | 4 |
 // | 8 | 값이 (콜론 뒤 공백 하나를 뗀 뒤) `^[0-9]+$` | `kBadContentLength` | 4. 공백 처리는 3.3 헤더 줄 문법 |
-// | 9 | 값이 `kMaxBodyBytes` 이하 | `kBodyTooLarge` | 4 |
+// | 9 | 값이 `kMaxResponseBytes` 이하 | `kBodyTooLarge` | 4 |
 // | 10 | 본문이 그 길이만큼 왔다 | `kBodyIncomplete` | 5 |
 // | 11 | 본문이 JSON 값 하나다 (`CLIENT_JSON_MAX_DEPTH`, 중복 키 거부) | `kBodyNotJson` | 5 |
 // | 12 | 그 값이 객체다 | `kBodyNotObject` | 5 |

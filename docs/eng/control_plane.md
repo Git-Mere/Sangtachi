@@ -192,7 +192,7 @@ with `CONTROL_PLANE_EXCHANGE_FAILED`. It does not substitute a fixed value or a 
 |------|-----|
 | Range | `10.100.0.0/24` ([`spec.md`](spec.md) FR-4) |
 | Host (room creator) | `10.100.0.1`. Fixed at room creation |
-| Participant pool | From `10.100.0.2` to `10.100.0.(MAX_PEERS)`. `MAX_PEERS` is 5, so the pool is the four addresses `10.100.0.2` through `10.100.0.5` |
+| Participant pool | From `10.100.0.2` to `10.100.0.(MAX_PEERS)`. `MAX_PEERS` is 10, so the pool is the nine addresses `10.100.0.2` through `10.100.0.10` |
 | Assignment order | Read the room once with `Query(pk)`, then pick at random one of the free addresses (the pool minus the `VIP#` items in that result) and claim its `VIP#<ip>` item with a conditional write (6.3). If it was claimed meanwhile and the write fails, drop that address and pick again at random. With no free address, `room_full` ([ADR 0045](decisions/0045-larger-rooms-join-criterion-change-and-join-contention.md)) |
 | Attempt cap | The pool size. Each failed address is dropped, so it does not loop forever |
 | Reclaim | Three ways. When the host reports that peer's departure or rejects its join with 4.6 `host_report`, the `PEER#` and `VIP#` items are deleted together. A participant that never registered a candidate and whose `JOIN_REGISTER_GRACE_S` has passed is deleted by the server while it processes the same request (4.6). When the room expires, the remaining items are deleted by TTL (6.5) |
@@ -211,7 +211,7 @@ alive makes two sessions claim one row of the client routing table
 **A reject deletes only when the pair has no `PAIR#` (4.6).** The host starts punching only after it sees the ready state (8.4), so a
 pair without `PAIR#` never had a tunnel session.
 
-Raising `MAX_PEERS` grows the pool by that much and nothing else changes. Six or more
+Raising `MAX_PEERS` grows the pool by that much and nothing else changes. Eleven or more
 participants is a `spec.md`
 stretch goal.
 
@@ -219,7 +219,7 @@ stretch goal.
 
 ```python
 CONTROL_PORT              = 8000        # TCP. windows-prereq.md section 6 references this value
-MAX_PEERS                 = 5           # Same value as protocol.md section 3. Five peers per room
+MAX_PEERS                 = 10          # Same value as protocol.md section 3. Ten peers per room
 ROOM_LEASE_S              = 120         # The expiry time host_report sets when it pushes the lease (4.6, 5.1)
 HOST_REPORT_OPEN_S        = 5           # host_report interval while a slot is open (4.6)
 HOST_REPORT_FULL_S        = 30          # Interval once the room is full (4.6)
@@ -229,6 +229,7 @@ PUNCH_DELAY_MS            = 1000        # protocol.md 10.2. Written to the pair 
 MAX_CANDIDATES            = 8           # Same value as protocol.md section 3. Per peer
 MAX_NAME_LEN              = 16          # Same value as protocol.md section 3. Display name length cap (2.7)
 MAX_BODY_BYTES            = 4096        # Request body cap (3.3)
+MAX_RESPONSE_BYTES        = 8192        # Cap on the response body the client receives (3.5)
 MAX_HEADER_BYTES          = 2048        # Cap on request line plus all headers (3.3). The client also uses it for the response head (3.5)
 CLIENT_JSON_MAX_DEPTH     = 32          # Nesting cap when the client parses response JSON (3.5)
 SERVER_READ_TIMEOUT_S     = 5           # To receive one whole request (3.4)
@@ -491,7 +492,7 @@ The client looks at only the following in a response. Everything else is ignored
    and folding, whitespace inside the name or before the colon, and a line with no colon are transport errors. If
    `Transfer-Encoding` is present, it is a transport error regardless of its value
 4. One `Content-Length` header. If missing, present twice, not matching `^[0-9]+$`, or larger than
-   `MAX_BODY_BYTES`, transport error
+   `MAX_RESPONSE_BYTES`, transport error
 5. Read the body to that length and parse it as a JSON object. On failure, transport error. Nesting
    is allowed up to `CLIENT_JSON_MAX_DEPTH`, and duplicate keys are a failure (the body rule of 3.3)
 6. Split success and error by the `ok` field (4.1). **Not by the HTTP status code**
@@ -510,6 +511,11 @@ close the connection.
 > **Why narrower than 3.3.** Reading the response head leniently can make the client read
 > `Content-Length` differently from the server. Every response the server sends passes all of these
 > checks.
+
+> **Why the response limit differs from the request limit.** Request bodies are small, and responses grow
+> with the room size. In a full room where all nine peers have `MAX_CANDIDATES` candidates and 16-letter
+> names, the `host_report` response is about 5.8KB and goes over `MAX_BODY_BYTES`. The value was counted the
+> same way the server serializes ([ADR 0047](decisions/0047-room-limit-raised-to-10.md)).
 
 > **Why a success with wrong types is a transient error.** It cannot be told apart from a response
 > broken on the way. If retrying gives the same answer, the retry cap (8.3) ends it. A code not in
@@ -1322,7 +1328,7 @@ the restart. No other in-memory state is created beyond these two.
 Items belonging to a room (`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`) share the same partition key, so the
 whole state of one room is read with a single `Query(pk = room_id, ConsistentRead=true)`. The item
 count is at most `1 + MAX_PEERS × 3 + (MAX_PEERS - 1)` (one `ROOM`, a `PEER#`, a `VIP#`, and a
-`NAME#` per peer, and one `PAIR#` per host-and-player pair). In v1 that is at most 20.
+`NAME#` per peer, and one `PAIR#` per host-and-player pair). That is at most 40.
 
 **The `NONCE#` item has a different partition key.**
 
@@ -1919,16 +1925,16 @@ global cap is 5 per second, so it is at most 2.5 RCU/s.
 The load is the worst case under the assumption that each item is 1KB or less. A write uses 1 WCU
 per item, and a strongly consistent `Query` uses RCU equal to the total bytes read rounded up in
 4KB units (the read/write units section of the AWS DynamoDB Developer Guide). One room has at most
-20 items per 6.2.
+40 items per 6.2.
 
 | Load | Worst case |
 |------|--------|
 | Renewal writes of `host_report` | The single `ROOM` at most once every 30 seconds (step 4 of 4.6). 0.03 WCU/s. Changing the lock writes it once more. The other items about once every 12 hours (6.5 renewal targets) |
-| Reads of `host_report` | Two `Query`s per call (4.6). If the room has just become full it is 20KB, so 5 RCU per `Query` and 10 RCU per call. The interval is set by the previous response, so that call can come 5 seconds later, and the periodic calls alone give a worst case of 2 RCU/s. The immediate call when a session ends adds 10 RCU per call |
-| One player polling with `get_peers` | One `Query` every 0.5 seconds. With 20 items it is 20KB, so 5 RCU, 10 RCU/s. It runs only until ready |
+| Reads of `host_report` | Two `Query`s per call (4.6). If the room has just become full it is 40KB, so 10 RCU per `Query` and 20 RCU per call. The interval is set by the previous response, so that call can come 5 seconds later, and the periodic calls alone give a worst case of 4 RCU/s. The immediate call when a session ends adds 20 RCU per call |
+| One player polling with `get_peers` | One `Query` every 0.5 seconds. With 40 items it is 40KB, so 10 RCU, 20 RCU/s. It runs only until ready |
 
-One room fits within 20 for writes. For reads, during the few seconds when four players poll at the
-same time, polling alone is a worst case of 40 RCU/s, and the `host_report` reads on top of that go
+One room fits within 20 for writes. For reads, during the few seconds when nine players poll at the
+same time, polling alone is a worst case of 180 RCU/s, and the `host_report` reads on top of that go
 over 20. The excess can be absorbed by burst capacity, where DynamoDB keeps up to 300 seconds of
 unused capacity. It is not guaranteed, though. The same guide says that reserve can be used for
 background work without notice, so throttling can happen. Then the client gets `internal` (the 6.3
@@ -1943,9 +1949,15 @@ one poll is about 1 RCU, which matches the whole set of items of one room fittin
 same window the throttle metrics had no data points. `ThrottledRequests` was read per operation (the
 `Operation` dimension), and `ReadThrottleEvents` and `WriteThrottleEvents` per table.
 
-**The measured values are from before the `NAME#` item existed.** They have not been measured again
-since. A `NAME#` item holds only the key, `peer_id`, and `ttl`, so the whole set of items of one room
-is expected to still fit within 4KB, but this has not been confirmed.
+**These 4-person values are from before the `NAME#` item existed.** The 10-person values below were
+measured in rooms that have `NAME#` items.
+
+**A 10-person room was also measured on the real table.** The values and conditions are in the context section of
+[ADR 0047](decisions/0047-room-limit-raised-to-10.md).
+
+- The worst case, where nine players all wait for acceptance and poll every 0.5 seconds for 60 seconds, was about 18.7 RCU per second of reads. The throttle metrics had no data points
+- One `Query` of a 10-person room before acceptance was 1 RCU with two candidates and 2 RCU with 8 candidates. That means the whole set of items of one room fits within 4KB or 8KB
+- If peers with many candidates are mixed in, one poll costs 2 RCU and goes over 20. The excess relies on the burst capacity above
 
 **The deployment procedure is owned by [`tools/cp-deploy/`](../../tools/cp-deploy/README.md).** The
 unit file and deployment commands are not copied here. That tool uploads only committed code, writes
@@ -1986,6 +1998,8 @@ a ConditionCheck on the same `ROOM` item, so overlapping transactions are cancel
 cancellation reason table of 6.3 Items it is `internal`, and when the client retry of 8.3 Error
 Classification and Retry (same nonce, 1-second interval, 3 times) was simulated, all 40 of ten runs
 joined. The test tool is `tools/cp-deploy/verify.py`.
+
+In a 10-person room, ten rounds where nine players joined at random moments within 10 seconds all had every player join with no retries (the join pattern of [ADR 0045](decisions/0045-larger-rooms-join-criterion-change-and-join-contention.md)).
 
 ---
 

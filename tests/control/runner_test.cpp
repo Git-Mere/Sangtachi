@@ -701,9 +701,9 @@ TEST_CASE("control_runner: a punch timeout prints FAIL with the host name and re
 
 TEST_CASE("control_runner: a session the tunnel cannot open fails the attempt with CPEF",
           "[control][runner][record]") {
-    // 10.100.0.9 는 라우팅 칸 밖이라 터널이 만들지 않는다 (tunnel.hpp 의 머리 표).
+    // 10.100.0.11 은 라우팅 칸 밖이라 터널이 만들지 않는다 (tunnel.hpp 의 머리 표).
     Rig rig;
-    player_ready(rig, "10.100.0.9");
+    player_ready(rig, "10.100.0.11");
     CHECK(rig.tunnel->session_count() == 0);
     REQUIRE(rig.printed_starts_with("FAIL CONTROL_PLANE_EXCHANGE_FAILED - "));
     REQUIRE(rig.lines.size() == 1);

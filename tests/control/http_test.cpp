@@ -16,6 +16,7 @@
 
 using sangtachi::control::kMaxBodyBytes;
 using sangtachi::control::kMaxHeaderBytes;
+using sangtachi::control::kMaxResponseBytes;
 using sangtachi::control::http::build_request;
 using sangtachi::control::http::frame_response;
 using sangtachi::control::http::host_header;
@@ -133,7 +134,7 @@ TEST_CASE("control_http: build_request rejects header injection and oversize", "
 }
 
 TEST_CASE("control_http: parse_response case table", "[control][http]") {
-    const std::string over_limit_cl = std::to_string(kMaxBodyBytes + 1);
+    const std::string over_limit_cl = std::to_string(kMaxResponseBytes + 1);
     const Row rows[] = {
         // 받는다
         {server_response(kBody), ResponseError::kNone, "what the server sends"},
@@ -222,7 +223,7 @@ TEST_CASE("control_http: parse_response case table", "[control][http]") {
 
         // 9. 상한 (3.5 의 2)
         {with_head("HTTP/1.1 200 OK\r\nContent-Length: " + over_limit_cl, kBody), ResponseError::kBodyTooLarge,
-         "MAX_BODY_BYTES + 1"},
+         "MAX_RESPONSE_BYTES + 1"},
         {with_head("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999999", kBody),
          ResponseError::kBodyTooLarge, "would overflow if counted"},
 
@@ -245,11 +246,19 @@ TEST_CASE("control_http: parse_response case table", "[control][http]") {
     }
 }
 
-TEST_CASE("control_http: the body at MAX_BODY_BYTES is accepted", "[control][http]") {
+TEST_CASE("control_http: body limits match the documents", "[control][http]") {
+    // 다른 케이스는 같은 상수로 경계를 만들므로 값이 바뀌어도 통과한다. 값 자체는 여기서 본다.
+    CHECK(kMaxBodyBytes == 4096);      // control_plane.md 2.6 MAX_BODY_BYTES. 보내는 요청
+    CHECK(kMaxResponseBytes == 8192);  // control_plane.md 2.6 MAX_RESPONSE_BYTES. 받는 응답
+}
+
+TEST_CASE("control_http: the body at MAX_RESPONSE_BYTES is accepted", "[control][http]") {
+    // 응답 상한은 요청 상한(MAX_BODY_BYTES)과 따로다(control_plane.md 3.5 의 4).
     std::string body = "{\"ok\":true,\"pad\":\"";
-    body += std::string(kMaxBodyBytes - body.size() - 2, 'a');
+    body += std::string(kMaxResponseBytes - body.size() - 2, 'a');
     body += "\"}";
-    REQUIRE(body.size() == kMaxBodyBytes);
+    REQUIRE(body.size() == kMaxResponseBytes);
+    REQUIRE(body.size() > kMaxBodyBytes);
     const auto got = parse_response(server_response(body));
     REQUIRE(got.ok());
     REQUIRE(got.body->find("ok")->as_bool() == true);
@@ -304,7 +313,7 @@ TEST_CASE("control_http: frame gives up early on a broken or oversized head", "[
     CHECK(dup.error == ResponseError::kDuplicateContentLength);
 
     // 상한을 넘는 Content-Length 는 본문을 기다리지 않는다.
-    const auto huge = frame_response(with_head("HTTP/1.1 200 OK\r\nContent-Length: 5000", ""));
+    const auto huge = frame_response(with_head("HTTP/1.1 200 OK\r\nContent-Length: 9000", ""));
     CHECK(huge.state == FrameState::kInvalid);
     CHECK(huge.error == ResponseError::kBodyTooLarge);
 }

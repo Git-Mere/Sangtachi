@@ -396,7 +396,7 @@ Wintun 문서는 부하가 높을 때 `ERROR_NO_MORE_ITEMS`에서 잠시 스핀�
   흐르게 하려고 밀리초 시계는 `CLOCK_MONOTONIC` 이 아니다. 유휴 타임아웃이 절전을 건너 멈추지 않는다
 - 타이머 집합이 작다. [`protocol.md`](protocol.md) 11장 타이머의 표는 종류가 스물을 넘지
   않고, 한 프로세스가 드는 세션 수의 상한도 한 자릿수다(`protocol.md` 8.5 송신 측 검증). 종료
-  상태로 남긴 세션(`protocol.md` 5.6 `CLOSE`, 많아야 `MAX_PEERS - 1` 개)을 더해도 그렇다.
+  상태로 남긴 세션(`protocol.md` 5.6 `CLOSE`, 많아야 `MAX_PEERS - 1` 개)을 더해도 스물을 넘지 않는다.
   살아 있는 마감의 수는 그 둘의 곱을 넘지 않는다. 매 바퀴 선형 주사로 가장 이른 마감을
   구한다. 타이머 휠은 필요 없다.
   - 같은 장의 "만료 값" 표(폐기 목록, nonce, probe, `pending_pings`)는 세션 타이머가 아니라

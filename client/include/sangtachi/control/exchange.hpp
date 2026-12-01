@@ -20,7 +20,7 @@
 //
 // **3 은 EOF 를 기다리지 않는다.** `Content-Length` 만큼 오면 멈춘다(3.5 "서버가 연결을 닫기를
 // 기다리지 않는다"). 머리가 다 오기 전에는 kMaxHeaderBytes 까지만, 머리가 온 뒤에는 남은 본문
-// 만큼만 읽는다. 그래서 받는 양이 kMaxHeaderBytes + kMaxBodyBytes 를 넘지 않는다. 더 온 바이트가
+// 만큼만 읽는다. 그래서 받는 양이 kMaxHeaderBytes + kMaxResponseBytes 를 넘지 않는다. 더 온 바이트가
 // 같은 조각에 섞여 들어오면 경계에서 자른다.
 //
 // **수신 단계 전체를 io_ms 로 묶는다.** 문서가 정했다 (control_plane.md 8.2 시간 제한: "수신은

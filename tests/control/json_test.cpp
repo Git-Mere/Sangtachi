@@ -16,7 +16,7 @@
 // 행으로 편다. 행마다 기대하는 오류 이유가 있어서, 규칙 하나를 지운 구현은 그 이유를 기대한
 // 행에서 떨어진다.
 
-using sangtachi::control::kMaxBodyBytes;
+using sangtachi::control::kMaxResponseBytes;
 using sangtachi::control::json::Kind;
 using sangtachi::control::json::kMaxDepth;
 using sangtachi::control::json::parse;
@@ -203,15 +203,15 @@ TEST_CASE("control_json: nesting limit", "[control][json]") {
     CHECK(parse("[" + objects + "]").error == ParseError::kTooDeep);
 
     // 본문 상한 안에서 재귀가 상한 없이 깊어지지 않는다.
-    CHECK(parse(nested(kMaxBodyBytes / 2)).error == ParseError::kTooDeep);
+    CHECK(parse(nested(kMaxResponseBytes / 2)).error == ParseError::kTooDeep);
 }
 
 TEST_CASE("control_json: size limit", "[control][json]") {
-    // MAX_BODY_BYTES 바이트까지 받는다. 한 바이트 넘으면 거부한다.
-    const std::string at_limit = "\"" + std::string(kMaxBodyBytes - 2, 'a') + "\"";
-    REQUIRE(at_limit.size() == kMaxBodyBytes);
+    // MAX_RESPONSE_BYTES 바이트까지 받는다. 해석하는 것은 응답 본문뿐이다. 한 바이트 넘으면 거부한다.
+    const std::string at_limit = "\"" + std::string(kMaxResponseBytes - 2, 'a') + "\"";
+    REQUIRE(at_limit.size() == kMaxResponseBytes);
     CHECK(parse(at_limit).error == ParseError::kNone);
-    const std::string over = "\"" + std::string(kMaxBodyBytes - 1, 'a') + "\"";
+    const std::string over = "\"" + std::string(kMaxResponseBytes - 1, 'a') + "\"";
     CHECK(parse(over).error == ParseError::kTooLarge);
 }
 

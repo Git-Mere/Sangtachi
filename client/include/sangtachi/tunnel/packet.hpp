@@ -120,7 +120,7 @@ inline constexpr std::size_t kRosterMaxPayload =
 
 static_assert(kHelloPayloadSize == 20, "protocol.md 5장 HELLO 20");
 static_assert(kRosterMinPayload == 16, "protocol.md 5.7 ROSTER 16");
-static_assert(kRosterMaxPayload == 135, "protocol.md 5.7 ROSTER 135");
+static_assert(kRosterMaxPayload == 265, "protocol.md 5.7 ROSTER 265");
 static_assert(protocol::kHeaderSize + kDataMaxPayload == protocol::kMaxDatagram);
 
 // 5.7 멤버 flags. 비트 0 = 호스트와 연결됨, 비트 1~7 은 예약이다.
@@ -179,7 +179,7 @@ struct Header {
 // 8.1 4번. 5장 목록에 있는 값인가.
 [[nodiscard]] bool is_known_type(std::uint8_t type) noexcept;
 
-// 8.1 6번. 그 타입에 그 페이로드 길이가 허용되는가. ROSTER 는 16~135 범위만 본다.
+// 8.1 6번. 그 타입에 그 페이로드 길이가 허용되는가. ROSTER 는 16~265 범위만 본다.
 // 구조는 5.7 수신 검증 2번이 따로 본다.
 [[nodiscard]] bool payload_length_ok(PacketType type, std::size_t length) noexcept;
 

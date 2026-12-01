@@ -576,7 +576,7 @@ private:
 }  // namespace
 
 ParseResult parse(std::string_view text) {
-    if (text.size() > kMaxBodyBytes) {
+    if (text.size() > kMaxResponseBytes) {
         return {std::nullopt, ParseError::kTooLarge};
     }
     return Parser(text).run();

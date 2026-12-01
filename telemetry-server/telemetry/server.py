@@ -18,8 +18,8 @@ from controlplane.errors import OpError
 from controlplane.server import Request, RateTable, Server, paths_for
 
 TM_PORT = 8001
-RATE_LIMIT_BUCKET = 30
-RATE_LIMIT_REFILL_PER_MIN = 30
+RATE_LIMIT_BUCKET = 54
+RATE_LIMIT_REFILL_PER_MIN = 54
 GLOBAL_RATE_PER_S = 5
 MAX_INFLIGHT = 32
 

@@ -12,7 +12,7 @@
 //
 // | 자리 | 정한 것 | 출처 또는 이유 |
 // |------|---------|----------------|
-// | 입력 크기 | `kMaxBodyBytes`(4096) 를 넘으면 거부 | control_plane.md 2.6 MAX_BODY_BYTES |
+// | 입력 크기 | `kMaxResponseBytes`(8192) 를 넘으면 거부 | control_plane.md 2.6 MAX_RESPONSE_BYTES. 응답 본문만 해석한다 |
 // | 중첩 깊이 | 배열과 객체를 합쳐 `kMaxDepth`(`CLIENT_JSON_MAX_DEPTH`, 32) 단계를 넘으면 거부 | control_plane.md 3.5 의 5, 2.6 상수 |
 // | 중복 키 | 한 객체 안에서 같은 키(이스케이프를 푼 뒤 바이트 비교)면 중첩 객체까지 거부 | 3.3 본문 행, 3.5 의 5. 어느 쪽 값을 믿을지 고르지 않는다 |
 // | `NaN`, `Infinity`, 주석, 끝 쉼표, 작은따옴표 | 거부 | JSON 이 아니다 (3.3) |
@@ -106,7 +106,7 @@ struct Member {
 // 파싱 실패의 이유. 로그와 시험이 쓰는 고정 토큰이 있다 (to_token).
 enum class ParseError : std::uint8_t {
     kNone = 0,
-    kTooLarge,          // kMaxBodyBytes 초과
+    kTooLarge,          // kMaxResponseBytes 초과
     kTooDeep,           // kMaxDepth 초과
     kSyntax,            // 문법 위반. 빈 입력, BOM, 끝 쉼표, 모르는 낱말, 잘린 입력을 포함한다
     kControlCharacter,  // 문자열 안의 원시 제어 바이트

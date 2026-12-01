@@ -220,7 +220,7 @@ R2, R3 에서 A 는 호스트이므로 쌍이 실패해도 방에 남는다(`con
 |------|-----------|
 | 매직과 버전 | `udp.srcport == P && !(udp[8:4] == 53:41:4e:47) && !(udp[12:4] == 21:12:a4:42)` 가 0개다. 터널도 STUN 도 아닌 것을 보내지 않았다는 뜻이다. 터널 프레임은 모두 `udp[12:1] == 01` 이다 |
 | 타입마다 하나씩 | `HELLO`(01), `HELLO_ACK`(02), `KEEPALIVE`(03), `DATA`(04), `PING`(05), `PONG`(06), `CLOSE`(07), `ROSTER`(08, 호스트 A 만 보낸다) 가 다 보인다 |
-| `payload_length` | 고른 프레임마다 `udp[14:2]` 를 big-endian 으로 읽은 값이 `UDP 길이 - 8 - 20` 과 같다. 그 값이 `protocol.md` 5장 표의 길이와 맞는다. `HELLO`, `HELLO_ACK` 20, `KEEPALIVE` 0, `PING`, `PONG` 8, `CLOSE` 1, `send 1` 의 `DATA` 100, `ROSTER` 16~135 |
+| `payload_length` | 고른 프레임마다 `udp[14:2]` 를 big-endian 으로 읽은 값이 `UDP 길이 - 8 - 20` 과 같다. 그 값이 `protocol.md` 5장 표의 길이와 맞는다. `HELLO`, `HELLO_ACK` 20, `KEEPALIVE` 0, `PING`, `PONG` 8, `CLOSE` 1, `send 1` 의 `DATA` 100, `ROSTER` 16~265 |
 | `peer_id` 의 바이트 순서 | B 가 보낸 프레임의 `udp[16:4]` 를 big-endian 으로 읽은 10진 값이 A 로그의 `session.state peer_id=` 값과 같다. 거꾸로도 본다. 예를 들어 `2424547312` 는 `90 83 a7 f0` 이어야 하고 `f0 a7 83 90` 이면 little-endian 이라 실패다 |
 | `HELLO` 의 가상 IP | B 의 `HELLO` 의 `udp[44:4]` 가 A 로그 `control.peers virtual_ip=` 의 네 옥텟과 같은 순서다. `10.100.0.2` 면 `0a 64 00 02` |
 | `session_epoch` | 한 쪽이 보낸 프레임의 `udp[20:4]` 가 그 실행 내내 같고 0 이 아니다 |

@@ -124,9 +124,9 @@ void put16(std::vector<std::byte>& p, std::size_t at, std::uint16_t v) {
     p[at + 1] = static_cast<std::byte>(v & 0xFF);
 }
 
-// Windows ping 이 내는 모양의 에코 요청. 10.100.0.1 -> dst(기본 10.100.0.9), 식별자 1, 순번 seq.
+// Windows ping 이 내는 모양의 에코 요청. 10.100.0.1 -> dst(기본 10.100.0.11), 식별자 1, 순번 seq.
 std::vector<std::byte> echo_request(std::size_t data_len, std::uint16_t seq = 7,
-                                    std::array<std::uint8_t, 4> dst = {10, 100, 0, 9}) {
+                                    std::array<std::uint8_t, 4> dst = {10, 100, 0, 11}) {
     std::vector<std::byte> p(20 + 8 + data_len);
     p[0] = std::byte{0x45};
     put16(p, 2, static_cast<std::uint16_t>(p.size()));
@@ -194,11 +194,11 @@ TEST_CASE("icmp: only destinations outside the routing range get a reply", "[tes
         bool reply;
     };
     const Row rows[] = {
-        {{10, 100, 0, 6}, true},    // MAX_PEERS 바로 위
-        {{10, 100, 0, 9}, true},    // roadmap.md Phase 6 검증의 주소
+        {{10, 100, 0, 11}, true},   // MAX_PEERS 바로 위. roadmap.md Phase 6 검증의 주소
         {{10, 100, 0, 254}, true},  // 브로드캐스트 바로 아래
         {{10, 100, 0, 1}, false},   // 호스트
-        {{10, 100, 0, 5}, false},   // MAX_PEERS
+        {{10, 100, 0, 9}, false},   // 참가자 풀 안
+        {{10, 100, 0, 10}, false},  // MAX_PEERS
         {{10, 100, 0, 0}, false},   // 네트워크 주소
         {{10, 100, 0, 255}, false}, // 가상 대역의 브로드캐스트
         {{10, 101, 0, 9}, false},   // 대역 밖

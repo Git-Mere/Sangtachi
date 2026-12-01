@@ -394,7 +394,7 @@ TYPE_NAMES = {0x01: "HELLO", 0x02: "HELLO_ACK", 0x03: "KEEPALIVE", 0x04: "DATA",
               0x07: "CLOSE", 0x08: "ROSTER"}
 # 8.1 검사 6번의 타입별 페이로드 길이 (하한, 상한).
 _TYPE_LEN = {0x01: (20, 20), 0x02: (20, 20), 0x03: (0, 0), 0x04: (20, 1452), 0x05: (8, 8), 0x06: (8, 8),
-             0x07: (1, 1), 0x08: (16, 135)}
+             0x07: (1, 1), 0x08: (16, 265)}
 # 뒤의 넷은 장면 모드다. 상대를 CONNECTED 까지 데려간 뒤 장면 하나를 연다 (tools/phase4-capture 의 C6~C9).
 SCENE_MODES = ("close_then_keepalive", "renegotiate", "probe5", "flood")
 FAKE_MODES = ("silent", "ack_only", "hello_only", "close01", "close03") + SCENE_MODES

@@ -1958,6 +1958,7 @@ measured in rooms that have `NAME#` items.
 - The worst case, where nine players all wait for acceptance and poll every 0.5 seconds for 60 seconds, was about 18.7 RCU per second of reads. The throttle metrics had no data points
 - One `Query` of a 10-person room before acceptance was 1 RCU with two candidates and 2 RCU with 8 candidates. That means the whole set of items of one room fits within 4KB or 8KB
 - If peers with many candidates are mixed in, one poll costs 2 RCU and goes over 20. The excess relies on the burst capacity above
+- After `host_report` began writing only what changed ([ADR 0046](decisions/0046-host-report-writes-only-what-changed.md)), the same measurements wrote at most about 200 WCU per minute (about 3.4 per second). The worst-case reads stayed at about 18.75 RCU per second and there were no throttles
 
 **The deployment procedure is owned by [`tools/cp-deploy/`](../../tools/cp-deploy/README.md).** The
 unit file and deployment commands are not copied here. That tool uploads only committed code, writes

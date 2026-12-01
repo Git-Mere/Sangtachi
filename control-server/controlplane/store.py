@@ -292,7 +292,8 @@ class RoomView:
     unreadable_peers: list[dict] = field(default_factory=list)  # lenient 일 때만 찬다
     # lenient 일 때만 찬다. client_nonce 하나만 읽지 못한 PEER# 의 peer_id -> virtual_ip. 4.6 회수와 거절의 예외다
     nonce_unreadable: dict[int, str] = field(default_factory=dict)
-    sks: list[str] = field(default_factory=list)                # 이 파티션의 모든 sk. 갱신 쓰기의 목록
+    sks: list[str] = field(default_factory=list)                # 이 파티션의 모든 sk
+    ttls: dict[str, int] = field(default_factory=dict)          # sk -> ttl. 읽은 항목만. 갱신이 고른다 (6.5)
 
 
 # ---------------------------------------------------------------- 저장소
@@ -438,6 +439,7 @@ class Store:
             kind = sk_kind(sk)
             if kind == ROOM_SK:
                 view.room = _convert_room(item)
+                view.ttls[sk] = view.room["ttl"]
             elif kind == "PEER":
                 try:
                     peer = _convert_peer(item)
@@ -448,12 +450,18 @@ class Store:
                     self._note_nonce_only(view, item)
                 else:
                     view.peers[peer["peer_id"]] = peer
+                    view.ttls[sk] = peer["ttl"]
             elif kind == "VIP":
-                view.vips[sk[len("VIP#"):]] = _convert(item, _VIP_ATTRS)["peer_id"]
+                vip = _convert(item, _VIP_ATTRS)
+                view.vips[sk[len("VIP#"):]] = vip["peer_id"]
+                view.ttls[sk] = vip["ttl"]
             elif kind == "NAME":
-                view.names[sk[len("NAME#"):]] = _convert(item, _NAME_ATTRS)["peer_id"]
+                claim = _convert(item, _NAME_ATTRS)
+                view.names[sk[len("NAME#"):]] = claim["peer_id"]
+                view.ttls[sk] = claim["ttl"]
             else:
                 view.pairs[sk] = _convert(item, _PAIR_ATTRS)
+                view.ttls[sk] = view.pairs[sk]["ttl"]
         except _Unreadable:
             raise _internal("방 항목을 읽을 수 없다") from None
 
@@ -615,26 +623,29 @@ class Store:
         kind = self._transact("confirm_pair", sk, items, (_PEER_CHECK, _PEER_CHECK, _PAIR), _CONFIRM_PRIORITY)
         return {None: CONFIRMED, _PEER_CHECK: NOT_ELIGIBLE, _PAIR: ALREADY_CONFIRMED}[kind]
 
-    def renew(self, room_id: str, now_ms: int, new_expires_at_ms: int, sks: list[str], locked: bool) -> bool:
-        """host_report 갱신. ROOM update 를 먼저 쓰고, 성공하면 나머지 항목의 ttl 을 하나씩 민다.
+    def renew(self, room_id: str, now_ms: int, new_expires_at_ms: int, sks: list[str], locked: bool,
+              write_room: bool = True) -> bool:
+        """host_report 갱신 (6.3 갱신 행). write_room 이면 ROOM update 를 먼저 쓰고, 성공하면 sks 의 ttl 을 하나씩 민다.
+        write_room 이 아니면 sks 만 민다.
 
-        ROOM update 가 잠금 상태 locked 도 쓴다. 값은 요청의 lock 이다 (4.6 처리 순서 4번).
+        ROOM update 는 임대와 ttl 과 잠금 상태 locked 를 쓴다. 값은 요청의 lock 이다 (4.6 처리 순서 4번).
 
         ROOM 조건이 실패하면 False(room_expired)이고 나머지를 쓰지 않는다. 나머지 항목은 각각
         attribute_exists(pk) 이고 실패하면 그 사이 지워진 항목이므로 무시한다. 없는 항목을 만들지 않는다.
-        sks 는 첫 Query 결과에서 회수로 지운 항목을 뺀 것이다. new_expires_at_ms 는 부르는 쪽이
-        now + ROOM_LEASE_S * 1000 으로 만든다 (4.6 처리 순서 4번).
+        sks 는 부르는 쪽이 고른다(ops.stale_items). new_expires_at_ms 는 now + ROOM_LEASE_S * 1000 이고,
+        나머지 항목의 ttl 도 이 값에서 나온다 (6.5).
         """
         ttl = ttl_for(new_expires_at_ms)
         names = {"#ttl": "ttl"}
-        room_values = self._values({":new": new_expires_at_ms, ":ttl": ttl, ":now": now_ms, ":lock": locked})
-        renewed = self._write("renew_room", ROOM_SK, lambda: self.client.update_item(
-            TableName=self.table, Key=self._key(room_id, ROOM_SK),
-            UpdateExpression="SET expires_at_ms = :new, #ttl = :ttl, #locked = :lock",
-            ConditionExpression=_RENEW_ROOM_IF, ExpressionAttributeNames={**names, "#locked": "locked"},
-            ExpressionAttributeValues=room_values))
-        if not renewed:
-            return False
+        if write_room:
+            room_values = self._values({":new": new_expires_at_ms, ":ttl": ttl, ":now": now_ms, ":lock": locked})
+            renewed = self._write("renew_room", ROOM_SK, lambda: self.client.update_item(
+                TableName=self.table, Key=self._key(room_id, ROOM_SK),
+                UpdateExpression="SET expires_at_ms = :new, #ttl = :ttl, #locked = :lock",
+                ConditionExpression=_RENEW_ROOM_IF, ExpressionAttributeNames={**names, "#locked": "locked"},
+                ExpressionAttributeValues=room_values))
+            if not renewed:
+                return False
         item_values = self._values({":ttl": ttl})
         for sk in sks:
             if sk == ROOM_SK:

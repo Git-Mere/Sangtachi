@@ -152,8 +152,8 @@ RENEW_EXP = RENEW_NOW + 120_000         # 4.6 처리 순서 4번의 now + ROOM_L
 RENEW_TTL = EXP_TTL + 60
 
 
-def renew(sks, now=RENEW_NOW, new=RENEW_EXP, locked=False):
-    return ("renew", dict(room_id=R, now_ms=now, new_expires_at_ms=new, sks=sks, locked=locked))
+def renew(sks, now=RENEW_NOW, new=RENEW_EXP, locked=False, write_room=True):
+    return ("renew", dict(room_id=R, now_ms=now, new_expires_at_ms=new, sks=sks, locked=locked, write_room=write_room))
 
 
 K_ROOM, K_PEER_H, K_PEER_P, K_VIP_H, K_VIP_P = (R, "ROOM"), (R, f"PEER#{H}"), (R, f"PEER#{P}"), (R, f"VIP#{VIP_H}"), (R, f"VIP#{VIP_P}")
@@ -420,6 +420,10 @@ WRITE_CASES = [
                K_PEER_H: {"ttl": RENEW_TTL}, K_PEER_P: {"ttl": RENEW_TTL}, K_VIP_P: {"ttl": RENEW_TTL},
                K_NAME_P: {"ttl": RENEW_TTL}},
      "note": "ROOM 을 밀고 나머지 항목(NAME# 포함)의 ttl 을 같이 민다 (6.5)"},
+    {"id": "renew-items-only", "row": "host-report-renew", "side": "pass", "seed": [room_item(), p_item()],
+     "call": renew([f"PEER#{P}"], write_room=False), "expect": True, "present": [K_ROOM, K_PEER_P], "absent": [],
+     "attrs": {K_ROOM: {"expires_at_ms": EXP, "ttl": EXP_TTL, "locked": None}, K_PEER_P: {"ttl": RENEW_TTL}},
+     "note": "ROOM 을 쓰지 않는 갱신. 고른 항목의 ttl 만 민다 (4.6 처리 순서 4번)"},
     {"id": "renew-lock", "row": "host-report-renew", "side": "pass", "seed": [room_item()],
      "call": renew(["ROOM"], locked=True), "expect": True, "present": [K_ROOM], "absent": [],
      "attrs": {K_ROOM: {"expires_at_ms": RENEW_EXP, "locked": True}}, "note": "잠금 상태를 요청의 lock 으로 쓴다"},

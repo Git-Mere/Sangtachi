@@ -20,12 +20,14 @@ from conftest import isolated_session, no_proxy_config
 from controlplane import ids, log
 from controlplane import store as S
 from controlplane.constants import (
+    HOST_REPORT_FULL_S,
     JOIN_REGISTER_GRACE_S,
     MAX_PEER_ID_ATTEMPTS,
     MAX_PEERS,
     MAX_ROOM_ID_ATTEMPTS,
     PUNCH_DELAY_MS,
     ROOM_LEASE_S,
+    STORAGE_GRACE_S,
 )
 from controlplane.errors import OpError
 from controlplane import ops as ops_module
@@ -163,6 +165,17 @@ class Env:
 
     def labels(self, label):
         return [sk for lab, sk in self.writes if lab == label]
+
+    def age_ttls(self, room_id):
+        """방의 ROOM 밖 항목의 ttl 을 갱신 대상(6.5 남은 ttl 이 STORAGE_GRACE_S 의 절반보다 적다)으로 당긴다. 저장소
+        hook 을 거치지 않는다."""
+        aged = self.clock.now // 1000 + STORAGE_GRACE_S // 2 - 1
+        for sk in self.sks(room_id):
+            if sk != "ROOM":
+                self.store.client.update_item(
+                    TableName=self.store.table, Key={"pk": {"S": room_id}, "sk": {"S": sk}},
+                    UpdateExpression="SET #t = :t", ExpressionAttributeNames={"#t": "ttl"},
+                    ExpressionAttributeValues={":t": {"N": str(aged)}})
 
 
 @pytest.fixture
@@ -780,6 +793,12 @@ SCENARIOS = [
     {"id": "lease-renew", "note": "host_report 한 번이 만료 시각을 now + ROOM_LEASE_S 로 민다. 응답의 expires_in_s 는 "
      "갱신 뒤의 값이다 (4.6 의 4번이 5번보다 먼저). room.renewed 가 나온다"},
     {"id": "renew-skips-removed", "note": "4.6 갱신의 항목 목록은 첫 Query 결과에서 2번이 지운 항목을 뺀 것이다"},
+    {"id": "renew-not-due", "note": "4.6 처리 순서 4번. 남은 임대가 ROOM_LEASE_S - HOST_REPORT_FULL_S 보다 많고 잠금이 "
+     "그대로면 ROOM 을 쓰지 않고 room.renewed 도 없다. 응답의 expires_in_s 는 남은 임대다. 그 값 이하가 되면 민다"},
+    {"id": "renew-lock-change", "note": "4.6 처리 순서 4번. 잠금 상태가 바뀌면 남은 임대와 상관없이 ROOM 을 쓰고 임대도 "
+     "민다. 같은 잠금을 다시 보내면 쓰지 않는다"},
+    {"id": "renew-stale-only", "note": "6.5. 남은 ttl 이 STORAGE_GRACE_S 의 절반보다 적은 항목만 ttl 을 다시 쓴다. ROOM 을 "
+     "쓰지 않는 호출에서도 쓴다"},
     {"id": "response-after-writes", "note": "4.6 5번이 마지막이다. 방금 회수한 피어가 peers 에 없고 방금 확인한 쌍이 "
      "ready: true 로 나간다"},
     {"id": "reregister-keeps-baseline", "note": "준비 완료 뒤 어느 피어가 후보를 다시 등록해도 punch_delay_ms 와 "
@@ -879,6 +898,7 @@ def test_name_scenario(env, case):
         env.clock.now += G
         assert code_of(lambda: env.join(host, name="ERIN")) == "name_taken"
         env.writes.clear()
+        env.age_ttls(host["room_id"])
         assert env.report(host)["released"] == [erin["peer_id"]]
         assert env.raw(host["room_id"], "NAME#erin") is None
         assert "NAME#erin" not in env.labels("renew_item")   # 4.6 갱신의 목록은 2번이 지운 NAME# 를 뺀다
@@ -895,6 +915,7 @@ def test_name_scenario(env, case):
                                      UpdateExpression="SET #n = :n", ExpressionAttributeNames={"#n": "name"},
                                      ExpressionAttributeValues={":n": {"S": "Hostie"}})
         env.writes.clear()
+        env.age_ttls(room_id)
         assert env.report(host, departed=[frank["peer_id"]])["released"] == [frank["peer_id"]]
         assert env.raw(room_id, "NAME#frank") is None and env.raw(room_id, "NAME#frankie") is None
         assert env.raw(room_id, "NAME#hostie")["peer_id"] == host["peer_id"]
@@ -1150,6 +1171,7 @@ def test_scenario(env, case):
         env.register(host)
         env.report(host, confirm=[player["peer_id"]])
         env.writes.clear()
+        env.age_ttls(host["room_id"])
         env.report(host, departed=[player["peer_id"]])
         lo, hi = sorted((host["peer_id"], player["peer_id"]))
         renewed = env.labels("renew_item")
@@ -1159,6 +1181,46 @@ def test_scenario(env, case):
         player_key = env.names[player["peer_id"]].lower()
         assert f"NAME#{player_key}" not in renewed
         assert sorted(renewed) == sorted([f"PEER#{host['peer_id']}", "VIP#10.100.0.1", f"NAME#{host_key}"])
+    elif rid == "renew-not-due":
+        host = env.create()
+        env.clock.now = NOW + HOST_REPORT_FULL_S * 1000 - 1
+        result = env.report(host)
+        assert env.labels("renew_room") == [] and env.labels("renew_item") == []
+        assert env.events("room.renewed") == []
+        assert result["expires_in_s"] == ROOM_LEASE_S - HOST_REPORT_FULL_S + 1
+        assert env.raw(host["room_id"], "ROOM")["expires_at_ms"] == NOW + LEASE
+        env.clock.now = NOW + HOST_REPORT_FULL_S * 1000
+        result = env.report(host)
+        assert env.labels("renew_room") == ["ROOM"] and env.labels("renew_item") == []
+        assert result["expires_in_s"] == ROOM_LEASE_S
+        assert env.raw(host["room_id"], "ROOM")["expires_at_ms"] == env.clock.now + LEASE
+    elif rid == "renew-lock-change":
+        host = env.create()
+        env.clock.now = NOW + 1000
+        result = env.report(host, lock=True)
+        room = env.raw(host["room_id"], "ROOM")
+        assert env.labels("renew_room") == ["ROOM"] and room["locked"] is True
+        assert room["expires_at_ms"] == NOW + 1000 + LEASE and result["expires_in_s"] == ROOM_LEASE_S
+        env.writes.clear()
+        env.clock.now = NOW + 2000
+        env.report(host, lock=True)
+        assert env.labels("renew_room") == []
+        env.report(host, lock=False)
+        assert env.labels("renew_room") == ["ROOM"] and env.raw(host["room_id"], "ROOM")["locked"] is False
+    elif rid == "renew-stale-only":
+        host = env.create()
+        player = env.join(host)
+        vip_sk = f"VIP#{player['virtual_ip']}"
+        env.clock.now = NOW + 1000
+        env.store.client.update_item(
+            TableName=env.store.table, Key={"pk": {"S": host["room_id"]}, "sk": {"S": vip_sk}},
+            UpdateExpression="SET #t = :t", ExpressionAttributeNames={"#t": "ttl"},
+            ExpressionAttributeValues={":t": {"N": str(env.clock.now // 1000 + STORAGE_GRACE_S // 2 - 1)}})
+        env.writes.clear()
+        env.report(host)
+        assert env.labels("renew_room") == [] and env.labels("renew_item") == [vip_sk]
+        assert env.events("room.renewed") == []
+        assert env.raw(host["room_id"], vip_sk)["ttl"] == S.ttl_for(env.clock.now + LEASE)
     elif rid == "response-after-writes":
         host = env.create()
         gone = env.join(host)
@@ -1303,6 +1365,7 @@ def test_renew(env, case):
         assert env.events("room.renewed") == []
     else:
         vip_sk = f"VIP#{player['virtual_ip']}"
+        env.age_ttls(room_id)
         env.once("renew_item", lambda: env.store.client.delete_item(
             TableName=env.store.table, Key={"pk": {"S": room_id}, "sk": {"S": vip_sk}}))
         result = env.report(host)

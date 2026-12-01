@@ -41,6 +41,14 @@ def n(row):
     return T + f"test_name_scenario[{row}]"
 
 
+def hr(row):
+    return "tests/test_host_report.py::" + f"test_stale_items[{row}]"
+
+
+def hd(row):
+    return "tests/test_host_report.py::" + f"test_renew_due[{row}]"
+
+
 MUTANTS = [
     # ---------------------------------------------------------------- 형식 (7.3 의 1~3번, 3.3 인코딩)
     {"id": "uint32-accepts-bool", "path": P,
@@ -192,17 +200,17 @@ MUTANTS = [
 
     # ---------------------------------------------------------------- join_room (2.5, 4.3, 6.3 취소 사유)
     {"id": "join-room-before-nonce", "path": P,
-     "old": ("        found = self.store.get_nonce(nonce)\n        if found is not None:\n"
-             "            return self._replay_join(found, room_id, now)\n        room = self.store.get_room(room_id)\n"
-             "        _check_room(room, now)\n"),
-     "new": ("        room = self.store.get_room(room_id)\n        _check_room(room, now)\n"
-             "        found = self.store.get_nonce(nonce)\n        if found is not None:\n"
-             "            return self._replay_join(found, room_id, now)\n"),
-     "kills": [o("nonce-before-room")], "why": "NONCE# 보다 ROOM 을 먼저 읽는다. 6.3 읽기 표의 순서"},
+     "old": ("        found = self.store.get_nonce(nonce)\n        if found is not None:\n            return self._replay_join(found, room_id, now)\n"
+             "        view = self.store.query_room(room_id)  # 6.3 읽기 표. 방과 선점된 주소를 한 번에 읽는다 (2.5)\n"
+             "        room = view.room\n        _check_room(room, now)\n"),
+     "new": ("        view = self.store.query_room(room_id)  # 6.3 읽기 표. 방과 선점된 주소를 한 번에 읽는다 (2.5)\n"
+             "        room = view.room\n        _check_room(room, now)\n"
+             "        found = self.store.get_nonce(nonce)\n        if found is not None:\n            return self._replay_join(found, room_id, now)\n"),
+     "kills": [o("nonce-before-room")], "why": "NONCE# 보다 방을 먼저 읽는다. 6.3 읽기 표의 순서"},
     {"id": "join-skips-nonce-read", "path": P,
-     "old": ("        found = self.store.get_nonce(nonce)\n        if found is not None:\n"
-             "            return self._replay_join(found, room_id, now)\n        room ="),
-     "new": "        room =",
+     "old": ("        found = self.store.get_nonce(nonce)\n        if found is not None:\n            return self._replay_join(found, room_id, now)\n"
+             "        view = self.store.query_room(room_id)  # 6.3"),
+     "new": "        view = self.store.query_room(room_id)  # 6.3",
      "kills": [s("join-twice-same-nonce"), o("nonce-other-open-room")],
      "why": "사전 NONCE# 읽기 없이 트랜잭션부터 쓴다. 재시도마다 쓰기 용량을 쓴다"},
     {"id": "join-nonce-room-unchecked", "path": P,
@@ -213,17 +221,16 @@ MUTANTS = [
      "old": "range(2, MAX_PEERS + 1)", "new": "range(2, MAX_PEERS)",
      "kills": [c("vip-pool-end"), s("server-reclaim-pool-refill")],
      "why": "풀의 마지막 주소 10.100.0.(MAX_PEERS) 를 빠뜨린다"},
-    {"id": "pool-includes-host", "path": P,
-     "old": "range(2, MAX_PEERS + 1)", "new": "range(1, MAX_PEERS + 1)",
-     "kills": [c("vip-next"), c("vip-pool-end")], "why": "참가자 풀이 호스트 주소 10.100.0.1 부터다"},
     {"id": "pool-high-to-low", "path": P,
-     "old": "vip = PARTICIPANT_POOL[index]", "new": "vip = PARTICIPANT_POOL[-1 - index]",
-     "kills": [s("vip-host-and-first-player"), c("vip-next")], "why": "풀을 낮은 주소부터 돌지 않는다"},
+     "old": "free = [vip for vip in PARTICIPANT_POOL if vip not in view.vips]",
+     "new": "free = [vip for vip in reversed(PARTICIPANT_POOL) if vip not in view.vips]",
+     "kills": [s("vip-host-and-first-player"), c("vip-next")],
+     "why": "빈 주소 목록의 순서가 풀 순서가 아니다. 시험이 주입한 고르기(가장 앞)가 낮은 주소를 받지 못한다"},
     {"id": "vip-taken-stops-walk", "path": P,
-     "old": "            if result == storage.VIP_TAKEN:  # 4번. 다음 주소\n                index += 1",
-     "new": "            if result == storage.VIP_TAKEN:  # 4번. 다음 주소\n                break",
-     "kills": [c("vip-next"), al("join-open-claim"), c("vip-race")],
-     "why": "첫 주소가 선점됐으면 room_full 이다. room_full 은 풀을 한 바퀴 돈 뒤에만이다"},
+     "old": "            if result == storage.VIP_TAKEN:  # 4번. 그 사이 선점됐다. 빼고 다시 고른다\n                free.remove(vip)",
+     "new": "            if result == storage.VIP_TAKEN:  # 4번. 그 사이 선점됐다. 빼고 다시 고른다\n                break",
+     "kills": [c("vip-race")],
+     "why": "고른 주소가 선점됐으면 room_full 이다. room_full 은 빈 주소가 다 떨어진 뒤에만이다"},
     {"id": "room-gone-next-address", "path": P,
      "old": ("                again = self.store.get_room(room_id)\n"
              "                _check_room(again, now)\n"
@@ -344,12 +351,13 @@ MUTANTS = [
      "old": "new_expires = now + ROOM_LEASE_S * 1000", "new": "new_expires = now + ROOM_LEASE_S",
      "kills": [s("lease-renew")], "why": "임대를 초가 아니라 ms 로 민다"},
     {"id": "renew-includes-removed", "path": P,
-     "old": "sks = [sk for sk in view.sks if sk not in removed]", "new": "sks = list(view.sks)",
-     "kills": [s("renew-skips-removed")], "why": "2번이 지운 항목까지 갱신하려 한다 (6.3 갱신 행의 항목 목록)"},
+     "old": "if sk != storage.ROOM_SK and sk not in skip and", "new": "if sk != storage.ROOM_SK and",
+     "kills": [s("renew-skips-removed"), hr("removed-excluded")],
+     "why": "2번이 지운 항목까지 갱신하려 한다 (6.3 갱신 행의 항목 목록)"},
     {"id": "renew-failure-ignored", "path": P,
-     "old": ("        if not self.store.renew(room_id, now, new_expires, sks, lock):\n"
+     "old": ("        if not self.store.renew(room_id, now, new_expires, sks, lock, write_room):\n"
              "            raise OpError(\"room_expired\")\n"),
-     "new": ("        self.store.renew(room_id, now, new_expires, sks, lock)\n"),
+     "new": ("        self.store.renew(room_id, now, new_expires, sks, lock, write_room)\n"),
      "kills": [T + "test_renew[room-condition-fails]"],
      "why": "ROOM 조건 실패를 성공으로 돌려준다. 만료된 방은 room_expired 다"},
     {"id": "renew-not-logged", "path": P,
@@ -361,6 +369,48 @@ MUTANTS = [
      "new": ("        after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다\n"
              "        self._renew(room_id, view, host_id, removed, now, lock)\n"),
      "kills": [s("lease-renew")], "why": "4번이 5번보다 먼저다. 응답의 expires_in_s 가 갱신 전의 값이 된다"},
+    # ---------------------------------------------------------------- 4.6 처리 순서 4번, 6.5 (바뀐 것만 쓴다)
+    {"id": "room-write-always", "path": P,
+     "old": "    return room[\"locked\"] != lock or left_ms <= (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000",
+     "new": "    return True",
+     "kills": [hd("fresh-same-lock"), hd("fresh-locked"), s("renew-not-due"), s("renew-lock-change")],
+     "why": "매 호출이 ROOM 을 쓴다. 참가 트랜잭션의 ROOM ConditionCheck 와 부딪힌다"},
+    {"id": "room-write-lock-ignored", "path": P,
+     "old": "return room[\"locked\"] != lock or left_ms", "new": "return left_ms",
+     "kills": [hd("lock-on"), hd("lock-off"), s("renew-lock-change")],
+     "why": "잠금이 바뀐 호출이 ROOM 을 쓰지 않는다. 잠금이 남은 임대가 줄 때까지 늦는다"},
+    {"id": "room-write-boundary", "path": P,
+     "old": "left_ms <= (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000", "new": "left_ms < (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000",
+     "kills": [hd("boundary"), s("renew-not-due")],
+     "why": "ROOM_LEASE_S - HOST_REPORT_FULL_S 와 같으면 민다"},
+    {"id": "room-write-full-lease", "path": P,
+     "old": "left_ms <= (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000", "new": "left_ms <= ROOM_LEASE_S * 1000",
+     "kills": [hd("fresh-same-lock"), hd("fresh-locked"), s("renew-not-due")],
+     "why": "기준을 임대 전체로 잡으면 매 호출이 쓴다"},
+    {"id": "stale-boundary", "path": P,
+     "old": "ttls[sk] < floor", "new": "ttls[sk] <= floor",
+     "kills": [hr("fresh")], "why": "남은 ttl 이 정확히 절반이면 쓰지 않는다"},
+    {"id": "stale-full-grace", "path": P,
+     "old": "floor = now_ms // 1000 + STORAGE_GRACE_S // 2", "new": "floor = now_ms // 1000 + STORAGE_GRACE_S",
+     "kills": [hr("fresh"), hr("order-kept")], "why": "기준이 STORAGE_GRACE_S 의 절반이다"},
+    {"id": "stale-never", "path": P,
+     "old": "(sk not in ttls or ttls[sk] < floor)", "new": "sk not in ttls",
+     "kills": [hr("stale"), hr("order-kept"), s("renew-stale-only"), s("renew-skips-removed")],
+     "why": "읽은 ttl 이 아무리 줄어도 다시 쓰지 않는다. 오래 산 방의 항목이 방보다 먼저 지워진다 (6.5)"},
+    {"id": "stale-unread-skipped", "path": P,
+     "old": "(sk not in ttls or ttls[sk] < floor)", "new": "(sk in ttls and ttls[sk] < floor)",
+     "kills": [hr("unread-ttl")], "why": "ttl 을 읽지 못한 항목을 넉넉한 것으로 본다"},
+    {"id": "stale-room-included", "path": P,
+     "old": "if sk != storage.ROOM_SK and sk not in skip and", "new": "if sk not in skip and",
+     "kills": [hr("room-excluded")], "why": "ROOM 은 room_write_due 가 정한다"},
+    {"id": "renew-room-flag-dropped", "path": P,
+     "old": "if not self.store.renew(room_id, now, new_expires, sks, lock, write_room):",
+     "new": "if not self.store.renew(room_id, now, new_expires, sks, lock):",
+     "kills": [s("renew-stale-only")], "why": "ROOM 을 쓰지 않을 호출이 ROOM 을 쓴다"},
+    {"id": "renew-logged-always", "path": P,
+     "old": "        if write_room:\n            log.emit(\"INFO\", \"room.renewed\",",
+     "new": "        if True:\n            log.emit(\"INFO\", \"room.renewed\",",
+     "kills": [s("renew-stale-only")], "why": "7.5 room.renewed 는 ROOM 을 쓴 호출만 낸다"},
     {"id": "response-from-first-read", "path": P,
      "old": "after = self.store.query_room(room_id)  # 5. 쓰기 뒤에 다시 읽어 응답을 만든다",
      "new": "after = view",
@@ -415,8 +465,8 @@ MUTANTS = [
      "old": "new_expires = now + ROOM_LEASE_S * 1000", "new": "new_expires = self._now_ms() + ROOM_LEASE_S * 1000",
      "kills": [T + "test_request_now[renew]"], "why": "갱신의 새 만료 시각에 요청 안에서 시계를 다시 읽는다 (7.3 시각)"},
     {"id": "now-renew-cond-reread", "path": P,
-     "old": "if not self.store.renew(room_id, now, new_expires, sks, lock):",
-     "new": "if not self.store.renew(room_id, self._now_ms(), new_expires, sks, lock):",
+     "old": "if not self.store.renew(room_id, now, new_expires, sks, lock, write_room):",
+     "new": "if not self.store.renew(room_id, self._now_ms(), new_expires, sks, lock, write_room):",
      "kills": [T + "test_request_now[renew]"], "why": "갱신 조건의 :now 에 시계를 다시 읽는다"},
     {"id": "now-response-reread", "path": P,
      "old": "expires_in_s(after.room[\"expires_at_ms\"], now)",
@@ -456,10 +506,10 @@ MUTANTS = [
      "kills": [T + "test_nonce_replay[join-with-host-nonce]"],
      "why": "join_room 이 같은 방 호스트의 nonce 를 거부한다. 반대도 같다 (4.3)"},
     {"id": "peer-budget-reset-per-address", "path": P,
-     "old": "            if result == storage.VIP_TAKEN:  # 4번. 다음 주소\n                index += 1\n",
-     "new": "            if result == storage.VIP_TAKEN:  # 4번. 다음 주소\n                index += 1\n                drawn = 1\n",
+     "old": "            if result == storage.VIP_TAKEN:  # 4번. 그 사이 선점됐다. 빼고 다시 고른다\n                free.remove(vip)\n",
+     "new": "            if result == storage.VIP_TAKEN:  # 4번. 그 사이 선점됐다. 빼고 다시 고른다\n                free.remove(vip)\n                drawn = 1\n",
      "kills": [c("peer-budget-per-request")],
-     "why": "다음 주소로 넘어갈 때 peer_id 재추첨 예산을 새로 준다. 예산은 요청 하나에 MAX_PEER_ID_ATTEMPTS 다"},
+     "why": "다른 주소로 넘어갈 때 peer_id 재추첨 예산을 새로 준다. 예산은 요청 하나에 MAX_PEER_ID_ATTEMPTS 다"},
     {"id": "reclaim-before-departed", "path": P,
      "old": ("        self._release(room_id, view, host_id, departed, released, removed, by=\"host\")\n"
              "        self._release(room_id, view, host_id, reject, released, removed, by=\"reject\")\n"
@@ -493,13 +543,13 @@ MUTANTS = [
      "kills": [f("join-name-missing"), f("join-name-hangul"), f("join-name-empty")],
      "why": "join_room 의 name 검사를 지운다"},
     {"id": "name-taken-next-address", "path": P,
-     "old": "            if result == storage.NAME_TAKEN:  # 3번. 다음 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                raise OpError(\"name_taken\")\n",
-     "new": "            if result == storage.NAME_TAKEN:  # 3번. 다음 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                index += 1\n                continue\n",
+     "old": "            if result == storage.NAME_TAKEN:  # 3번. 다른 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                raise OpError(\"name_taken\")\n",
+     "new": "            if result == storage.NAME_TAKEN:  # 3번. 다른 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                free.remove(vip)\n                continue\n",
      "kills": [n("name-taken-case-insensitive"), n("name-taken-one-attempt"), n("name-taken-host-name"),
                n("name-freed-by-departed"), n("name-freed-by-server-reclaim"), n("name-taken-concurrent")],
      "why": "name_taken 을 다음 주소로 넘긴다. 시도가 풀 크기만큼 되풀이되고 room_full 이 된다"},
     {"id": "name-taken-unhandled", "path": P,
-     "old": "            if result == storage.NAME_TAKEN:  # 3번. 다음 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                raise OpError(\"name_taken\")\n",
+     "old": "            if result == storage.NAME_TAKEN:  # 3번. 다른 주소로 넘어가지 않는다. 주소를 바꿔도 이름은 겹친다 (4.3)\n                raise OpError(\"name_taken\")\n",
      "new": "",
      "kills": [n("name-taken-case-insensitive"), n("name-taken-one-attempt"), n("name-taken-host-name")],
      "why": "NAME_TAKEN 을 모르는 결과로 읽어 internal 로 끝낸다"},

@@ -220,7 +220,7 @@ stretch goal.
 ```python
 CONTROL_PORT              = 8000        # TCP. windows-prereq.md section 6 references this value
 MAX_PEERS                 = 5           # Same value as protocol.md section 3. Five peers per room
-ROOM_LEASE_S              = 120         # How far one host_report pushes the expiry time (4.6, 5.1)
+ROOM_LEASE_S              = 120         # The expiry time host_report sets when it pushes the lease (4.6, 5.1)
 HOST_REPORT_OPEN_S        = 5           # host_report interval while a slot is open (4.6)
 HOST_REPORT_FULL_S        = 30          # Interval once the room is full (4.6)
 JOIN_REGISTER_GRACE_S     = 90          # Until the server reclaims a participant with no candidates (2.5, 4.6)
@@ -927,10 +927,12 @@ peers the person accepted go into `confirm` ([`spec.md`](spec.md) FR-17). The hu
 > and only the host's `confirm` writes `PAIR#` (4.5, 5.2). Tying that `confirm` to a human acceptance needs no new state on the
 > server. The reasons and rejected alternatives are in [ADR 0043](decisions/0043-room-admission-control.md).
 
-**Both intervals have to be smaller than `ROOM_LEASE_S`.** Otherwise a healthy host's room dies of
-lease expiry. The current values are 5 and 30 against 120. A full room tolerates up to three
-consecutive failures after the last success. The fourth call reaches the expiry time, and that
-boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin in view when changing the values.
+**Twice `HOST_REPORT_FULL_S` has to be smaller than `ROOM_LEASE_S`.** The lease is pushed only when the time left is at most
+`ROOM_LEASE_S - HOST_REPORT_FULL_S` (step 4 of the processing order below), so even if the first call after a push does not push,
+the call after it has to push before expiry, or a healthy host's room dies. The current values are twice 30 against 120. A full
+room tolerates at least two consecutive failures after the last success. If the last success was a call that did not push the
+lease, the third call after it comes just before expiry, and if that one fails too, the next call comes after expiry. A call that
+reaches the expiry time counts as expired (the expiry decision of 5.1 Room). Keep that margin in view when changing the values.
 
 **Request.**
 
@@ -942,7 +944,7 @@ boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin i
 | `departed` | array | No | The `peer_id`s whose sessions have ended. Absent means an empty array or omitted. Length at most `MAX_PEERS - 1` |
 | `confirm` | array | No | The `peer_id`s of the peers to write as ready. Same constraint |
 | `reject` | array | No | The `peer_id`s of participants the host rejected. Same constraint |
-| `lock` | bool | No | Whether to lock the room. Omitted means false. Every call writes the lock state of `ROOM` with this value |
+| `lock` | bool | No | Whether to lock the room. Omitted means false. Written as the lock state when it differs from the stored one (processing order step 4) |
 
 **Caller decision.** It is processed only when `peer_id` equals `ROOM.host_peer_id` and
 `peer_token` is that peer's token. If either does not match, it is `unauthorized`.
@@ -955,7 +957,7 @@ boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin i
 
 | Field | Type | Meaning |
 |------|-----|-----|
-| `expires_in_s` | integer | The lease remaining after renewal. Normally `ROOM_LEASE_S` |
+| `expires_in_s` | integer | The lease remaining after step 4. Normally between `ROOM_LEASE_S - HOST_REPORT_FULL_S` and `ROOM_LEASE_S` |
 | `released` | array | The `peer_id`s actually deleted. Ones that were already gone are not included |
 | `confirmed` | array | The `peer_id`s of the peers whose `PAIR#` this call newly wrote |
 | `peers` | array | Same element type as 4.5 `get_peers`. All current peers excluding self |
@@ -972,7 +974,9 @@ boundary counts as expired (the expiry decision of 5.1 Room). Keep that margin i
 3. For each `peer_id` in `confirm`, if that peer and the caller **both have 1 or more candidates**
    and the `PAIR#` of that pair is absent, create it with a conditional write. The item carries
    `ready_at_*` and `punch_delay_ms = PUNCH_DELAY_MS` (6.3)
-4. Renew `ROOM.expires_at_ms` to `now + ROOM_LEASE_S * 1000` and write `ROOM.locked` as `lock`
+4. Write only what changed. If `lock` differs from the `ROOM.locked` read in step 1, or the lease left (`expires_at_ms - now`) is
+   at most `(ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000`, renew `ROOM.expires_at_ms` to `now + ROOM_LEASE_S * 1000` and write
+   `ROOM.locked` as `lock`. For the other room items, push the `ttl` of the renewal targets of 6.5 only
 5. Read with `Query(pk, ConsistentRead=true)` and build the response
 
 **Server reclaim.** The targets are the peers of the room read in step 1 that satisfy all of the
@@ -1087,7 +1091,7 @@ deleted together, so it is not the idempotent response of 4.3 `join_room`. Becau
 of "Why 90 seconds" above, a normal client's retry finishes before the reclaim.
 
 **Idempotency.** It does not use a `client_nonce`. Sending the same request twice leaves the
-second one's `released` and `confirmed` empty and the stored state the same. The renewal uses the
+second one's `released` and `confirmed` empty and the stored state the same. If step 4 pushes the lease, it uses the
 `now` of that moment, so only the lease is pushed further. Server reclaim also decides with the
 `now` of that moment, so if a peer's grace passes between the two requests, the second one deletes
 it. What idempotency guarantees is that the same `departed`, `reject`, and `confirm` are not applied twice. `lock` writes a state, so
@@ -1175,8 +1179,8 @@ Room state is **derived from stored fields.** There is no separate state field.
 **Ready is not a room state.** It is decided per pair (5.2), so a ready pair and a pair that is
 not ready sit in the same room.
 
-**A room lives on the host's lease.** One `host_report` pushes the expiry time to
-`now + ROOM_LEASE_S` (4.6). There is no absolute cap. While the host signals, the room code is
+**A room lives on the host's lease.** When the lease left has dropped to `ROOM_LEASE_S - HOST_REPORT_FULL_S` or less,
+`host_report` pushes the expiry time to `now + ROOM_LEASE_S` (step 4 of the 4.6 processing order). There is no absolute cap. While the host signals, the room code is
 valid, and a participant who arrives hours later still gets in with that code.
 
 > **Why allow extension.** Because "when does the room disappear" can still be answered. The
@@ -1357,7 +1361,7 @@ the `host_report` renewal (table below).
 | `host_report` reject | Per target, a transaction: `PAIR#<lo>-<hi>` **ConditionCheck**, and the same four deletes as the reclaim above (`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | The ConditionCheck is `attribute_not_exists(pk)`. **`PEER#` carries `attribute_exists(pk)`.** If either condition fails, nothing is deleted and it is not put into `released`. It is not an error (4.6). There is no `PAIR#`, so it is not deleted. If `client_nonce` cannot be read, only `NONCE#` is left out as in the reclaim above |
 | `host_report` server reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, `NONCE#<that peer's client_nonce>` delete | `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff` on `PEER#`. `:cutoff` is `now - JOIN_REGISTER_GRACE_S * 1000`. If the condition fails, the peer registered in the meantime or was already gone, so it is not put into `released`. A peer that had no candidates cannot have a `PAIR#`, so none is deleted |
 | `host_report` confirmation | Per pair, a transaction: `PEER#<host>` **ConditionCheck**, `PEER#<other>` **ConditionCheck**, `PAIR#<lo>-<hi>` put | Both condition checks are `attribute_exists(pk) AND size(candidates) > :zero`. The put is `attribute_not_exists(pk)`. **The both-sides-have-candidates rule is a storage condition.** The other peer can be reclaimed or have its candidates cleared between the read and the write. If only the put condition fails, the pair is already confirmed and that is not an error (4.6) |
-| `host_report` renewal | First write the single `ROOM` update (`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`). If it succeeds, write a separate `ttl = :new_ttl` update for each other item of that room. Not bundled into a transaction | `attribute_exists(pk) AND expires_at_ms > :now` on `ROOM`. Failure is `room_expired`, and the rest is not written. **Each other item carries `attribute_exists(pk)`.** If the condition fails, the item was deleted in the meantime, so it is ignored. The item list is the first `Query` result of this request minus the items step 2 deleted |
+| `host_report` renewal | If step 4 of 4.6 decided to write `ROOM`, first write the single `ROOM` update (`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`). Then write a separate `ttl = :new_ttl` update for each renewal target item of 6.5. A call that does not write `ROOM` still writes the renewal targets. Not bundled into a transaction | `attribute_exists(pk) AND expires_at_ms > :now` on `ROOM`. Failure is `room_expired`, and the rest is not written. **Each other item carries `attribute_exists(pk)`.** If the condition fails, the item was deleted in the meantime, so it is ignored. The renewal targets are chosen from the first `Query` result of this request, minus the items step 2 deleted |
 
 **When a transaction is cancelled, read the cancellation reason per item and decide by the
 priority below.**
@@ -1534,22 +1538,31 @@ There is no wait time that blocks the buttons for a few seconds after a failure.
 
 | Item | `ttl` value |
 |------|----------|
-| All items of a room (`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`, `NONCE#`) | `floor(expires_at_ms / 1000) + STORAGE_GRACE_S`. `expires_at_ms` is the value at the time that item is written |
+| All items of a room (`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`, `NONCE#`) | `floor(expires_at_ms / 1000) + STORAGE_GRACE_S`. When an item is created it is the room's `expires_at_ms` at that moment, and when a renewal pushes it it is `now + ROOM_LEASE_S * 1000` |
 
-After a renewal finishes, the items of the room partition share the same `ttl`. One day after the
-room expires, DynamoDB deletes them.
+Items of the same room can have different `ttl` values. DynamoDB deletes `ROOM` one day after the room expires. Because of the
+renewal target rule below, `PEER#`, `VIP#`, `NAME#` and `PAIR#` are deleted between about 12 hours and a little over one day after expiry. An item that
+had a little more than 12 hours of `ttl` left at the last call goes first, and an item pushed by a call that did not write `ROOM`
+goes last.
 
-**Renewing the lease pushes the `ttl` of every item of the room partition (`ROOM`, `PEER#`, `VIP#`,
-`NAME#`, `PAIR#`).** `NONCE#` is not pushed. It is in a different partition, so it does not appear in the
-renewal's `Query`, and its job ends when the retries of a request that lost its response end. So the
-`NONCE#` of a long-lived room is deleted first, a little over a day after that peer came in. A request
-that comes with the same nonce after that is a new join. Renewing only `ROOM` would
-delete the `PEER#`, `VIP#`, `NAME#` and `PAIR#` items of a long-lived room first, leaving a live room with
-no peers. The write is done by the renewal writes of 4.6 `host_report` (6.3).
+**Renewal targets.** The items whose `ttl` step 4 of the 4.6 `host_report` processing order pushes. They are the items read by
+the first `Query` of that request whose `ttl` is smaller than `floor(now / 1000) + STORAGE_GRACE_S / 2`. Items whose `ttl` could
+not be read are included. Items step 2 deleted are excluded. The write is the 6.3 `host_report` renewal row.
 
-- **An item created between two renewals takes its `ttl` from the `expires_at_ms` of that moment.**
-  The next renewal pushes it along. The report interval is at most 30 seconds and
-  `STORAGE_GRACE_S` is one day, so nothing is deleted in between
+- `ROOM` is not a renewal target. Step 4 of 4.6 writes it together with the lease
+- `NONCE#` is not pushed. It is in a different partition, so it does not appear in the renewal's `Query`, and its job ends when
+  the retries of a request that lost its response end. So the `NONCE#` of a long-lived room is deleted first, a little over a
+  day after that peer came in. A request that comes with the same nonce after that is a new join
+- A newly created item has a little over a day of `ttl` left, so it is not a renewal target for 12 hours
+- The case table is `STALE` in [`test_host_report.py`](../../control-server/tests/test_host_report.py)
+
+> **Why push the other items too.** Pushing only `ROOM` would delete the `PEER#`, `VIP#`, `NAME#` and `PAIR#` items of a room
+> that lives longer than a day first, leaving a live room with no peers.
+
+> **Why not push on every call.** The `ttl` of an item is not used for the expiry decision (Storage 4). With more than 12 hours
+> of `ttl` left, it is not deleted while the room lives. Pushing on every call sends as many writes as the room has items on each
+> call and uses up the capacity (7.6) first. The reasons and the measured values are in
+> [ADR 0046](decisions/0046-host-report-writes-only-what-changed.md).
 
 - **The one-day grace exists because expiry is decided by the application per Storage 4.** If items
   were deleted right after expiry, the distinction between `room_expired` and `room_not_found`
@@ -1566,8 +1579,9 @@ no peers. The write is done by the renewal writes of 4.6 `host_report` (6.3).
   request or by another overlapping request as an item holding only `ttl`. A revived `VIP#` blocks
   that address until the room ends. Putting conditions on them inside a transaction would cancel
   the whole lease renewal because of one item another request deleted. Writing them separately can
-  leave the `ttl` of some items pushed one time fewer, but the next cycle pushes it again, and
-  `STORAGE_GRACE_S` is one day, so they are not deleted in between
+  leave the `ttl` of some items pushed one time fewer, but the next call sees that item as a renewal
+  target again. When an item becomes a renewal target it still has close to 12 hours of `ttl` left, so the
+  following calls have plenty of time to push it again
 - **6.3 `NONCE#` is placed at cancellation reason row 1.** It is because of the retry scenario.
   When a participant who lost the response comes back with the same nonce and the first request
   already claimed `VIP#`, then `VIP#` and `NONCE#` fail together in the same transaction. If
@@ -1792,7 +1806,7 @@ following.
 | `pair.ready` | `host_peer_id`, `peer_id` (the other end of the pair), `punch_delay_ms` | Verification of the single ready write. It has to appear **exactly once** per pair. Splitting lines in a log with more than one room needs the two `peer_id`s |
 | `peer.released` | `peer_id`, `virtual_ip`, `by` (one of `host`, `reject`, `server`) | Slot reclaim verification (4.6). Reassignment is seen when the reclaimed address appears in `vip.claimed` again. `by` separates the host's report, the host's reject, and server reclaim |
 | `peer.reclaim_skipped` | `peer_id`, `reason` | A peer that server reclaim skipped because it could not decide. The values of `reason` are set by the decision order table of 4.6 server reclaim. If `peer_id` cannot be read, it is `-`. The level is `WARN` |
-| `room.renewed` | `host_peer_id`, `expires_in_s` | Lease renewal verification (5.1). The line stopping after the host stops signalling is what is watched |
+| `room.renewed` | `host_peer_id`, `expires_in_s` | Lease renewal verification (5.1). Emitted only by a call where step 4 of 4.6 wrote `ROOM`. The line stopping after the host stops signalling is what is watched |
 | `vip.claimed` | `virtual_ip`, `peer_id` | Verification of duplicate assignment under concurrent join. Emitted only for a `join_room` claim. The host's `10.100.0.1` is carried by `room.created` |
 | `server.started` | `bind`, `port` | Startup confirmation. Emitted once after listening succeeds. The same values as the bind check of [`windows-prereq.md`](windows-prereq.md) section 6 Control plane EC2 |
 | `counter` | `name`, `value` | The counters below |
@@ -1909,8 +1923,7 @@ per item, and a strongly consistent `Query` uses RCU equal to the total bytes re
 
 | Load | Worst case |
 |------|--------|
-| `host_report` renewal writes of a room below capacity | With three players, 16 items every 5 seconds. 3.2 WCU/s |
-| Renewal writes of a full room | 20 items every 30 seconds. 0.7 WCU/s. While a peer with `ready` false or an unreported `departed`, accept, or reject exists, every 5 seconds, so 4 WCU/s (4.6 interval) |
+| Renewal writes of `host_report` | The single `ROOM` at most once every 30 seconds (step 4 of 4.6). 0.03 WCU/s. Changing the lock writes it once more. The other items about once every 12 hours (6.5 renewal targets) |
 | Reads of `host_report` | Two `Query`s per call (4.6). If the room has just become full it is 20KB, so 5 RCU per `Query` and 10 RCU per call. The interval is set by the previous response, so that call can come 5 seconds later, and the periodic calls alone give a worst case of 2 RCU/s. The immediate call when a session ends adds 10 RCU per call |
 | One player polling with `get_peers` | One `Query` every 0.5 seconds. With 20 items it is 20KB, so 5 RCU, 10 RCU/s. It runs only until ready |
 

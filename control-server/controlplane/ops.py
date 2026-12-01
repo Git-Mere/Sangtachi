@@ -19,12 +19,14 @@ from controlplane import clock, ids, log
 from controlplane import store as storage
 from controlplane.candidates import sanitize_candidates
 from controlplane.constants import (
+    HOST_REPORT_FULL_S,
     JOIN_REGISTER_GRACE_S,
     MAX_PEER_ID_ATTEMPTS,
     MAX_PEERS,
     MAX_ROOM_ID_ATTEMPTS,
     PUNCH_DELAY_MS,
     ROOM_LEASE_S,
+    STORAGE_GRACE_S,
 )
 from controlplane.errors import OpError
 
@@ -90,6 +92,20 @@ def has_candidates(peer: dict | None) -> bool:
         return False
     candidates = peer.get("candidates")
     return isinstance(candidates, list) and len(candidates) > 0
+
+
+def room_write_due(room: dict, lock: bool, now_ms: int) -> bool:
+    """4.6 처리 순서 4번. ROOM 을 쓸지. 잠금 상태가 바뀌었거나 남은 임대가 ROOM_LEASE_S - HOST_REPORT_FULL_S 이하다."""
+    left_ms = room["expires_at_ms"] - now_ms
+    return room["locked"] != lock or left_ms <= (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000
+
+
+def stale_items(sks: Sequence[str], ttls: dict[str, int], skip: set[str], now_ms: int) -> list[str]:
+    """6.5. ttl 을 다시 쓸 방 항목. ROOM 과 skip(2번이 지운 항목)을 빼고, 남은 ttl 이 STORAGE_GRACE_S 의 절반보다
+    적거나 ttl 을 읽지 못한 항목이다."""
+    floor = now_ms // 1000 + STORAGE_GRACE_S // 2
+    return [sk for sk in sks
+            if sk != storage.ROOM_SK and sk not in skip and (sk not in ttls or ttls[sk] < floor)]
 
 
 def confirm_allowed(host: dict | None, other: dict | None, pair: dict | None) -> bool:
@@ -497,12 +513,16 @@ class Service:
         return confirmed
 
     def _renew(self, room_id: str, view, host_id: int, removed: set[str], now: int, lock: bool) -> None:
-        """4.6 처리 순서 4번. 임대와 잠금을 쓴다. 항목 목록은 첫 Query 결과에서 2번이 지운 항목을 뺀 것이다 (6.3)."""
+        """4.6 처리 순서 4번. 바뀐 것만 쓴다. ROOM 은 room_write_due 일 때, 나머지 항목은 stale_items 만 (6.3, 6.5)."""
         new_expires = now + ROOM_LEASE_S * 1000
-        sks = [sk for sk in view.sks if sk not in removed]
-        if not self.store.renew(room_id, now, new_expires, sks, lock):
+        write_room = room_write_due(view.room, lock, now)
+        sks = stale_items(view.sks, view.ttls, removed, now)
+        if not write_room and not sks:
+            return
+        if not self.store.renew(room_id, now, new_expires, sks, lock, write_room):
             raise OpError("room_expired")
-        log.emit("INFO", "room.renewed", host_peer_id=host_id, expires_in_s=expires_in_s(new_expires, now))
+        if write_room:
+            log.emit("INFO", "room.renewed", host_peer_id=host_id, expires_in_s=expires_in_s(new_expires, now))
 
     # ------------------------------------------------------------ 공통
 

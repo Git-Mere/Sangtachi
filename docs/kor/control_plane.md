@@ -189,7 +189,7 @@ CSPRNG 가 값을 내지 못하면 요청을 보내지 않고 그 시도를 `CON
 ```python
 CONTROL_PORT              = 8000        # TCP. windows-prereq.md 6절이 이 값을 참조한다
 MAX_PEERS                 = 5           # protocol.md 3장과 같은 값. 한 방에 5 피어
-ROOM_LEASE_S              = 120         # host_report 1회가 미는 만료 시각 (4.6, 5.1)
+ROOM_LEASE_S              = 120         # host_report 가 임대를 밀 때의 만료 시각 (4.6, 5.1)
 HOST_REPORT_OPEN_S        = 5           # 빈 자리가 있을 때 호스트의 host_report 간격 (4.6)
 HOST_REPORT_FULL_S        = 30          # 정원이 찼을 때의 간격 (4.6)
 JOIN_REGISTER_GRACE_S     = 90          # 후보 없는 참가자를 서버가 회수하기까지 (2.5, 4.6)
@@ -811,10 +811,11 @@ Connection: close\r\n
 > `confirm` 뿐이다(4.5, 5.2). 그 `confirm` 을 사람의 수락에 묶으면 서버에 새 상태가 필요 없다. 근거와 버린 대안은
 > [ADR 0043](decisions/0043-방-참가-통제.md) 이다.
 
-**두 간격은 `ROOM_LEASE_S` 보다 작아야 한다.** 그래야 정상 호스트의 방이 임대 만료로 죽지
-않는다. 지금 값은 5·30 대 120 이다. 정원이 찬 방은 마지막 성공 뒤 연속 실패를 세 번까지 견딘다.
-네 번째 호출은 만료 시각에 닿고, 그 경계는 만료 쪽이다(5.1 방의 만료 판정). 값을 바꿀 때 이 여유를
-같이 본다.
+**`HOST_REPORT_FULL_S` 의 두 배는 `ROOM_LEASE_S` 보다 작아야 한다.** 임대는 남은 시간이 `ROOM_LEASE_S -
+HOST_REPORT_FULL_S` 이하일 때만 밀리므로(아래 처리 순서 4번), 민 뒤의 첫 호출이 밀지 않아도 그다음 호출이 만료 전에 밀어야
+정상 호스트의 방이 죽지 않는다. 지금 값은 30 의 두 배 대 120 이다. 정원이 찬 방은 마지막 성공 뒤 연속 실패를 적어도 두 번
+견딘다. 마지막 성공이 임대를 밀지 않은 호출이면 그 뒤 세 번째 호출이 만료 직전이고, 그것까지 실패하면 다음 호출은 만료 뒤다. 만료
+시각에 닿은 호출은 만료 쪽이다(5.1 방의 만료 판정). 값을 바꿀 때 이 여유를 같이 본다.
 
 **요청.**
 
@@ -826,7 +827,7 @@ Connection: close\r\n
 | `departed` | 배열 | 아니오 | 세션이 끝난 피어의 `peer_id`. 없으면 빈 배열이거나 생략. 길이 `MAX_PEERS - 1` 이하 |
 | `confirm` | 배열 | 아니오 | 준비 완료로 기록할 상대의 `peer_id`. 같은 제약 |
 | `reject` | 배열 | 아니오 | 호스트가 거절한 참가자의 `peer_id`. 같은 제약 |
-| `lock` | 불 | 아니오 | 방을 잠글지. 생략하면 거짓이다. 매 호출이 `ROOM` 의 잠금 상태를 이 값으로 쓴다 |
+| `lock` | 불 | 아니오 | 방을 잠글지. 생략하면 거짓이다. 저장된 잠금 상태와 다르면 이 값으로 쓴다(처리 순서 4번) |
 
 **호출자 판정.** `peer_id` 가 `ROOM.host_peer_id` 와 같고 `peer_token` 이 그 피어의 것일
 때만 처리한다. 둘 중 하나라도 어긋나면 `unauthorized` 다.
@@ -839,7 +840,7 @@ Connection: close\r\n
 
 | 필드 | 형 | 뜻 |
 |------|-----|-----|
-| `expires_in_s` | 정수 | 갱신 뒤 남은 임대. 정상이면 `ROOM_LEASE_S` 다 |
+| `expires_in_s` | 정수 | 4번 뒤 남은 임대. 정상이면 `ROOM_LEASE_S - HOST_REPORT_FULL_S` 에서 `ROOM_LEASE_S` 사이다 |
 | `released` | 배열 | 실제로 지운 `peer_id`. 이미 없던 것은 담지 않는다 |
 | `confirmed` | 배열 | 이번 호출로 `PAIR#` 를 새로 쓴 상대의 `peer_id` |
 | `peers` | 배열 | 4.5 `get_peers` 와 같은 원소 형. 자신을 제외한 현재 피어 전부 |
@@ -855,7 +856,9 @@ Connection: close\r\n
 3. `confirm` 의 각 `peer_id` 에 대해, 그 피어와 호출자가 **둘 다 후보를 1개 이상** 갖고 있고
    그 쌍의 `PAIR#` 가 없으면 조건부 쓰기로 만든다. 항목에 `ready_at_*` 과
    `punch_delay_ms = PUNCH_DELAY_MS` 를 넣는다(6.3)
-4. `ROOM.expires_at_ms` 를 `now + ROOM_LEASE_S * 1000` 으로 갱신하고 `ROOM.locked` 를 `lock` 으로 쓴다
+4. 바뀐 것만 쓴다. `lock` 이 1번에서 읽은 `ROOM.locked` 와 다르거나 남은 임대(`expires_at_ms - now`)가 `(ROOM_LEASE_S -
+   HOST_REPORT_FULL_S) * 1000` 이하면 `ROOM.expires_at_ms` 를 `now + ROOM_LEASE_S * 1000` 으로 갱신하고 `ROOM.locked` 를 `lock`
+   으로 쓴다. 나머지 방 항목은 6.5 의 갱신 대상만 `ttl` 을 민다
 5. `Query(pk, ConsistentRead=true)` 로 읽어 응답을 만든다
 
 **서버 회수.** 1번에서 읽은 방의 피어 가운데 아래를 모두 만족하는 것이 대상이다.
@@ -955,7 +958,7 @@ Connection: close\r\n
 재시도는 회수보다 먼저 끝난다.
 
 **멱등성.** `client_nonce` 를 쓰지 않는다. 같은 요청을 두 번 보내면 두 번째의 `released` 와
-`confirmed` 가 비고 저장소 상태가 같다. 갱신은 그때의 `now` 를 쓰므로 임대만 더 밀린다. 서버
+`confirmed` 가 비고 저장소 상태가 같다. 4번이 임대를 밀면 그때의 `now` 를 쓰므로 임대만 더 밀린다. 서버
 회수도 그때의 `now` 로 판정하므로, 두 요청 사이에 유예가 지난 피어가 있으면 두 번째가 그것을
 지운다. 멱등성이 보장하는 것은 같은 `departed`, `reject`, `confirm` 이 두 번 적용되지 않는 것이다. `lock` 은 상태를 쓰므로 두 번
 써도 같다.
@@ -1032,8 +1035,8 @@ Connection: close\r\n
 **준비 완료는 방의 상태가 아니다.** 쌍마다 따로 판정하므로(5.2) 같은 방에 준비된 쌍과 그렇지
 않은 쌍이 같이 있다.
 
-**방은 호스트의 임대로 산다.** `host_report` 한 번이 만료 시각을 `now + ROOM_LEASE_S` 로
-민다(4.6). 절대 상한은 없다. 호스트가 신호하는 동안 방 코드는 유효하고, 몇 시간 뒤에 온
+**방은 호스트의 임대로 산다.** `host_report` 가 남은 임대가 `ROOM_LEASE_S - HOST_REPORT_FULL_S` 이하로 줄었을 때 만료
+시각을 `now + ROOM_LEASE_S` 로 민다(4.6 처리 순서 4번). 절대 상한은 없다. 호스트가 신호하는 동안 방 코드는 유효하고, 몇 시간 뒤에 온
 참가자도 그 코드로 들어온다.
 
 > **왜 연장을 허용하나.** "방이 언제 사라지는가" 에 답할 수 있기 때문이다. 답은 **호스트가
@@ -1204,7 +1207,7 @@ Connection: close\r\n
 | `host_report` 거절 | 대상마다 트랜잭션: `PAIR#<lo>-<hi>` **ConditionCheck**, 그리고 위 회수와 같은 delete 넷(`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | ConditionCheck 는 `attribute_not_exists(pk)` 다. **`PEER#` 에는 `attribute_exists(pk)` 를 건다.** 어느 조건이든 실패하면 지우지 않고 `released` 에 담지 않는다. 오류가 아니다(4.6). `PAIR#` 가 없으므로 그것을 지우지 않는다. `client_nonce` 를 읽을 수 없으면 위 회수처럼 `NONCE#` 만 뺀다 |
 | `host_report` 서버 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, `NONCE#<그 피어의 client_nonce>` delete | `PEER#` 에 `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff`. `:cutoff` 는 `now - JOIN_REGISTER_GRACE_S * 1000` 이다. 조건이 실패하면 그 사이 등록했거나 이미 없는 것이므로 `released` 에 담지 않는다. 후보가 없던 피어는 `PAIR#` 가 있을 수 없으므로 지우지 않는다 |
 | `host_report` 확인 | 쌍마다 트랜잭션: `PEER#<호스트>` **ConditionCheck**, `PEER#<상대>` **ConditionCheck**, `PAIR#<lo>-<hi>` put | 두 ConditionCheck 는 각각 `attribute_exists(pk) AND size(candidates) > :zero` 다. put 은 `attribute_not_exists(pk)`. **양쪽 후보 조건을 저장소 조건으로 건다.** 읽고 나서 쓰기 전에 상대가 회수되거나 후보가 비워지는 경합이 있다. put 조건만 실패하면 이미 확인된 쌍이므로 오류가 아니다(4.6) |
-| `host_report` 갱신 | `ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`) 하나를 먼저 쓴다. 그것이 성공하면 그 방의 나머지 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. 트랜잭션으로 묶지 않는다 | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 실패는 `room_expired` 이고 나머지를 쓰지 않는다. **나머지 항목은 각각 `attribute_exists(pk)`** 다. 조건이 실패하면 그 사이 지워진 항목이므로 무시한다. 항목 목록은 이 요청의 첫 `Query` 결과에서 2번이 지운 항목을 뺀 것이다 |
+| `host_report` 갱신 | 4.6 처리 순서 4번이 `ROOM` 을 쓰기로 했으면 `ROOM` update(`expires_at_ms = :new`, `ttl = :new_ttl`, `locked = :lock`) 하나를 먼저 쓴다. 그다음 6.5 의 갱신 대상 항목마다 `ttl = :new_ttl` update 를 따로 쓴다. `ROOM` 을 쓰지 않는 호출도 갱신 대상은 쓴다. 트랜잭션으로 묶지 않는다 | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now`. 실패는 `room_expired` 이고 나머지를 쓰지 않는다. **나머지 항목은 각각 `attribute_exists(pk)`** 다. 조건이 실패하면 그 사이 지워진 항목이므로 무시한다. 갱신 대상은 이 요청의 첫 `Query` 결과에서 고르고 2번이 지운 항목을 뺀다 |
 
 **트랜잭션이 취소되면 취소 사유를 항목별로 읽고 아래 우선순위로 판정한다.**
 `TransactionCanceledException` 의 `CancellationReasons` 는 트랜잭션에 넣은 항목과 **같은
@@ -1354,20 +1357,28 @@ Connection: close\r\n
 
 | 항목 | `ttl` 값 |
 |------|----------|
-| 방의 모든 항목 (`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`, `NONCE#`) | `floor(expires_at_ms / 1000) + STORAGE_GRACE_S`. `expires_at_ms` 는 그 항목을 쓰는 시점의 값이다 |
+| 방의 모든 항목 (`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`, `NONCE#`) | `floor(expires_at_ms / 1000) + STORAGE_GRACE_S`. 항목을 만들 때는 그 시점 방의 `expires_at_ms` 이고, 갱신이 밀 때는 `now + ROOM_LEASE_S * 1000` 이다 |
 
-갱신이 끝난 뒤 방 파티션의 항목은 같은 `ttl` 을 갖는다. 방이 만료된 뒤 하루가 지나면 DynamoDB 가
-지운다.
+같은 방의 항목도 `ttl` 이 서로 다를 수 있다. `ROOM` 은 방이 만료된 뒤 하루가 지나면 DynamoDB 가 지운다. `PEER#`·`VIP#`·`NAME#`·`PAIR#` 는 아래 갱신
+대상 규칙 때문에 만료 뒤 약 12시간에서 하루 남짓 사이에 지워진다. 마지막 호출 때 남은 `ttl` 이 12시간보다 조금 많았던 항목이 가장
+이르고, `ROOM` 을 쓰지 않은 호출이 민 항목이 가장 늦다.
 
-**임대를 갱신하면 방 파티션의 모든 항목(`ROOM`, `PEER#`, `VIP#`, `NAME#`, `PAIR#`)의 `ttl` 을 같이 민다.**
-`NONCE#` 는 밀지 않는다. 파티션이 달라 갱신의 `Query` 에 나오지 않고, 그 일은 응답을 잃은 요청의
-재시도가 끝나면 끝난다. 그래서 오래 산 방의 `NONCE#` 는 그 피어가 들어온 때로부터 하루 남짓 뒤에
-먼저 지워진다. 그 뒤 같은 nonce 로 온 요청은 새 참가다. `ROOM` 만 밀면 오래 산 방의
-`PEER#`·`VIP#`·`NAME#`·`PAIR#` 가 먼저 지워지고, 방은 살아 있는데 피어가 사라진다. 쓰기는 4.6
-`host_report` 의 갱신 쓰기가 한다(6.3).
+**갱신 대상.** 4.6 `host_report` 처리 순서 4번이 `ttl` 을 미는 항목이다. 그 요청의 첫 `Query` 에서 읽은 항목 가운데 `ttl` 이
+`floor(now / 1000) + STORAGE_GRACE_S / 2` 보다 작은 것이다. `ttl` 을 읽지 못한 항목도 넣는다. 2번이 지운 항목은 뺀다. 쓰기는 6.3
+`host_report` 갱신 행이다.
 
-- **갱신 사이에 새로 생긴 항목은 그 시점의 `expires_at_ms` 로 `ttl` 을 갖는다.** 다음 갱신에서
-  함께 밀린다. 신호 간격이 최대 30초이고 `STORAGE_GRACE_S` 가 하루라 그 사이에 지워지지 않는다
+- `ROOM` 은 갱신 대상이 아니다. 4.6 처리 순서 4번이 임대와 같이 쓴다
+- `NONCE#` 는 밀지 않는다. 파티션이 달라 갱신의 `Query` 에 나오지 않고, 그 일은 응답을 잃은 요청의 재시도가 끝나면 끝난다. 그래서
+  오래 산 방의 `NONCE#` 는 그 피어가 들어온 때로부터 하루 남짓 뒤에 먼저 지워진다. 그 뒤 같은 nonce 로 온 요청은 새 참가다
+- 새로 생긴 항목은 남은 `ttl` 이 하루 남짓이라 12시간 동안 갱신 대상이 아니다
+- 케이스 표는 [`test_host_report.py`](../../control-server/tests/test_host_report.py) 의 `STALE` 이다
+
+> **왜 다른 항목도 미나.** `ROOM` 만 밀면 하루 넘게 산 방의 `PEER#`·`VIP#`·`NAME#`·`PAIR#` 가 먼저 지워지고, 방은 살아 있는데
+> 피어가 사라진다.
+
+> **왜 매 호출이 밀지 않나.** 항목의 `ttl` 은 만료 판정에 쓰지 않는다(저장 4). 남은 `ttl` 이 12시간 넘게 있으면 방이 사는 동안
+> 지워지지 않는다. 매 호출이 밀면 호출마다 방의 항목 수만큼 쓰기가 나가 용량(7.6)을 먼저 쓴다. 근거와 잰 값은
+> [ADR 0046](decisions/0046-host-report-는-바뀐-것만-쓴다.md) 이다.
 
 - **하루의 여유를 두는 이유는 만료 판정이 저장 4 대로 애플리케이션 몫이기 때문이다.** 만료
   직후 항목이 지워지면 `room_expired` 와 `room_not_found` 의 구분(4.1)이 삭제 시점에 따라
@@ -1381,8 +1392,8 @@ Connection: close\r\n
   만들므로, 같은 요청의 회수나 겹친 다른 요청이 지운 `PEER#`·`VIP#` 를 `ttl` 만 가진 항목으로
   되살린다. 되살아난 `VIP#` 는 그 주소를 방이 끝날 때까지 막는다. 조건을 걸고 트랜잭션에 넣으면
   다른 요청이 지운 항목 하나 때문에 임대 갱신 전체가 취소된다. 따로 쓰면 일부 항목의 `ttl` 이
-  한 번 덜 밀릴 수 있지만 다음 주기가 다시 밀고, `STORAGE_GRACE_S` 가 하루라 그 사이 지워지지
-  않는다
+  한 번 덜 밀릴 수 있지만 다음 호출이 그 항목을 다시 갱신 대상으로 본다. 갱신 대상이 되는 때에
+  남은 `ttl` 이 12시간 가까이 되어 다음 호출들이 다시 밀 시간이 넉넉하다
 - **6.3 `NONCE#` 를 취소 사유 1번에 둔다.** 재시도 시나리오 때문이다. 응답을 잃은 참가자가
   같은 nonce 로 다시 왔을 때 첫 요청이 이미 `VIP#` 를 선점했으면 `VIP#` 와 `NONCE#` 가 같은
   트랜잭션에서 함께 실패한다. `VIP#` 를 먼저 보면 다음 주소로 넘어가 `room_full` 을
@@ -1585,7 +1596,7 @@ elapsed_since_ready_ms(pair):
 | `pair.ready` | `host_peer_id`, `peer_id` (쌍의 상대), `punch_delay_ms` | 준비 완료 1회 기록 검증. 쌍마다 **정확히 한 번** 나와야 한다. 방이 둘 이상인 로그에서 줄을 가르려면 두 `peer_id` 가 있어야 한다 |
 | `peer.released` | `peer_id`, `virtual_ip`, `by`(`host`, `reject`, `server` 가운데 하나) | 자리 회수 검증 (4.6). 회수된 주소가 다시 `vip.claimed` 에 나오는 것으로 재배정을 본다. `by` 가 호스트 통지, 호스트의 거절, 서버 회수를 가른다 |
 | `peer.reclaim_skipped` | `peer_id`, `reason` | 서버 회수가 판정할 수 없어 건너뛴 피어. `reason` 의 값은 4.6 서버 회수의 판정 순서 표가 정한다. `peer_id` 를 읽을 수 없으면 `-` 다. 수준은 `WARN` 이다 |
-| `room.renewed` | `host_peer_id`, `expires_in_s` | 임대 갱신 검증 (5.1). 호스트가 신호를 멈춘 뒤 이 줄이 끊기는 것을 본다 |
+| `room.renewed` | `host_peer_id`, `expires_in_s` | 임대 갱신 검증 (5.1). 4.6 처리 순서 4번이 `ROOM` 을 쓴 호출만 낸다. 호스트가 신호를 멈춘 뒤 이 줄이 끊기는 것을 본다 |
 | `vip.claimed` | `virtual_ip`, `peer_id` | 동시 참가 중복 배정 검증. `join_room` 의 선점에만 낸다. 호스트의 `10.100.0.1` 은 `room.created` 가 싣는다 |
 | `server.started` | `bind`, `port` | 기동 확인. 리슨이 성공한 뒤 한 번 낸다. [`windows-prereq.md`](windows-prereq.md) 6절 제어 평면 EC2 의 bind 확인과 같은 값이다 |
 | `counter` | `name`, `value` | 아래 카운터 |
@@ -1689,8 +1700,7 @@ allowance" 로 표시되는 것을 확인했다.
 
 | 부하 | 최악값 |
 |------|--------|
-| 정원 미만 방의 `host_report` 갱신 쓰기 | 플레이어 셋이면 항목 16개를 5초마다. 3.2 WCU/s |
-| 정원이 찬 방의 갱신 쓰기 | 항목 20개를 30초마다. 0.7 WCU/s. `ready` 가 거짓인 피어나 보고하지 않은 `departed`·수락·거절이 있으면 5초마다라 4 WCU/s 다(4.6 간격) |
+| `host_report` 의 갱신 쓰기 | `ROOM` 하나를 많아야 30초에 한 번(4.6 처리 순서 4번). 0.03 WCU/s. 잠금을 바꾸면 그때 한 번 더 쓴다. 나머지 항목은 12시간에 한 번 꼴이다(6.5 갱신 대상) |
 | `host_report` 의 읽기 | 호출마다 `Query` 둘(4.6). 방이 막 정원이 찼으면 20KB 라 회당 5 RCU, 호출당 10 RCU 다. 간격은 직전 응답으로 정하므로 그 호출이 5초 뒤일 수 있어 주기 호출만으로 최악 2 RCU/s 다. 세션이 끝날 때의 즉시 호출이 호출당 10 RCU 씩 더해진다 |
 | `get_peers` 로 폴링하는 플레이어 한 명 | 0.5초마다 `Query` 한 번. 항목 20개면 20KB 라 5 RCU, 10 RCU/s. 준비 완료까지만 돈다 |
 

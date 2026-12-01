@@ -1,4 +1,4 @@
-"""control_plane.md 4.6 host_report. 확인 경합 케이스 표, 서버 회수 케이스 표, 방 참가 통제 표(ADMISSION).
+"""control_plane.md 4.6 host_report. 갱신 판정 표(RENEW_DUE, STALE), 확인 경합 케이스 표, 서버 회수 케이스 표, 방 참가 통제 표(ADMISSION).
 
 표는 이 파일이 출처다. 행을 고치려면 여기를 고친다. 변이는 tests/mutants/host_report.py.
 
@@ -8,8 +8,8 @@ needs="store" 인 행은 DynamoDB local 에서 ops.Service 로 돈다 (--store).
 
 import pytest
 
-from controlplane.constants import JOIN_REGISTER_GRACE_S, PUNCH_DELAY_MS, ROOM_LEASE_S
-from controlplane.ops import KEEP, RECLAIM, SKIP, confirm_allowed, reclaim_verdict
+from controlplane.constants import HOST_REPORT_FULL_S, JOIN_REGISTER_GRACE_S, PUNCH_DELAY_MS, ROOM_LEASE_S, STORAGE_GRACE_S
+from controlplane.ops import KEEP, RECLAIM, SKIP, confirm_allowed, reclaim_verdict, room_write_due, stale_items
 from test_ops import CAND, CAND_H, NOW, code_of, logs, env, pair_of  # noqa: F401 - logs, env 는 픽스처다
 
 
@@ -22,6 +22,56 @@ def params(table, needs=None):
         marks = [pytest.mark.store] if c.get("needs") == "store" else []
         out.append(pytest.param(c, id=c["id"], marks=marks))
     return out
+
+
+# ---------------------------------------------------------------------------
+# 출처: control_plane.md 4.6 처리 순서 4번과 6.5 TTL. 갱신이 무엇을 쓰는지의 순수 판정(ops.room_write_due,
+# ops.stale_items). 저장소 없이 돈다. 연산의 결과는 tests/test_ops.py 의 renew-* 행이 본다.
+# ---------------------------------------------------------------------------
+_LEFT_MAX = (ROOM_LEASE_S - HOST_REPORT_FULL_S) * 1000   # 이만큼 이하로 남으면 민다
+RENEW_DUE = [
+    {"id": "fresh-same-lock", "locked": False, "lock": False, "left_ms": _LEFT_MAX + 1, "due": False,
+     "note": "남은 임대가 넉넉하고 잠금이 그대로다"},
+    {"id": "boundary", "locked": False, "lock": False, "left_ms": _LEFT_MAX, "due": True,
+     "note": "ROOM_LEASE_S - HOST_REPORT_FULL_S 와 같으면 민다"},
+    {"id": "low", "locked": True, "lock": True, "left_ms": 1, "due": True, "note": "곧 만료된다"},
+    {"id": "lock-on", "locked": False, "lock": True, "left_ms": ROOM_LEASE_S * 1000, "due": True,
+     "note": "잠금이 바뀌면 남은 임대와 상관없이 쓴다"},
+    {"id": "lock-off", "locked": True, "lock": False, "left_ms": ROOM_LEASE_S * 1000, "due": True,
+     "note": "푸는 것도 같다"},
+    {"id": "fresh-locked", "locked": True, "lock": True, "left_ms": _LEFT_MAX + 1, "due": False,
+     "note": "잠긴 방에 같은 잠금을 다시 보낸다"},
+]
+
+
+@pytest.mark.parametrize("case", RENEW_DUE, ids=[c["id"] for c in RENEW_DUE])
+def test_renew_due(case):
+    room = {"expires_at_ms": NOW + case["left_ms"], "locked": case["locked"]}
+    assert room_write_due(room, case["lock"], NOW) is case["due"]
+
+
+_NOW_S = NOW // 1000
+_FLOOR = _NOW_S + STORAGE_GRACE_S // 2   # 남은 ttl 이 STORAGE_GRACE_S 의 절반보다 적으면 다시 쓴다
+STALE = [
+    {"id": "fresh", "sks": ["PEER#1"], "ttls": {"PEER#1": _FLOOR}, "skip": [], "expect": [],
+     "note": "남은 ttl 이 정확히 절반이면 쓰지 않는다"},
+    {"id": "stale", "sks": ["PEER#1"], "ttls": {"PEER#1": _FLOOR - 1}, "skip": [], "expect": ["PEER#1"],
+     "note": "절반보다 적다"},
+    {"id": "unread-ttl", "sks": ["PEER#1"], "ttls": {}, "skip": [], "expect": ["PEER#1"],
+     "note": "ttl 을 읽지 못한 항목(서버 회수가 넘긴 PEER#)은 쓴다. 판정 불가를 넉넉함으로 바꾸지 않는다"},
+    {"id": "room-excluded", "sks": ["ROOM"], "ttls": {"ROOM": 0}, "skip": [], "expect": [],
+     "note": "ROOM 은 room_write_due 가 정한다"},
+    {"id": "removed-excluded", "sks": ["VIP#10.100.0.2", "NAME#a"], "ttls": {}, "skip": ["VIP#10.100.0.2"],
+     "expect": ["NAME#a"], "note": "2번이 지운 항목은 쓰지 않는다 (6.3 갱신 행)"},
+    {"id": "order-kept", "sks": ["PEER#2", "PAIR#1-2", "VIP#10.100.0.3"],
+     "ttls": {"PEER#2": _FLOOR - 5, "PAIR#1-2": _FLOOR + 5, "VIP#10.100.0.3": _FLOOR - 1}, "skip": [],
+     "expect": ["PEER#2", "VIP#10.100.0.3"], "note": "읽은 순서대로, 넉넉한 항목만 뺀다"},
+]
+
+
+@pytest.mark.parametrize("case", STALE, ids=[c["id"] for c in STALE])
+def test_stale_items(case):
+    assert stale_items(case["sks"], case["ttls"], set(case["skip"]), NOW) == case["expect"]
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +495,7 @@ def test_admission(env, case, monkeypatch):
             env.report(host, confirm=[pid])
         env.writes.clear()
         env.logs.clear()
+        env.age_ttls(room_id)
         if rid == "reject-paired-and-confirm":
             env.store.client.delete_item(TableName=env.store.table, Key={"pk": {"S": room_id},
                                          "sk": {"S": f"PAIR#{min(host['peer_id'], pid)}-{max(host['peer_id'], pid)}"}})

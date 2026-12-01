@@ -670,6 +670,10 @@ server address uses only the build default, the STUN servers use the default lis
 the GUI target with an empty default stops the configuration. The decision is
 [ADR 0034](decisions/0034-decisions-before-phase-8.md).
 
+**Icon.** The icon of the executable and its window is [`client/res/sangtachi.ico`](../../client/res/sangtachi.ico). It goes into the
+executable as a Windows resource. The window holds no picture. No Qt image plugin is used, so the distributable stays the same
+([`windows-prereq.md`](windows-prereq.md) Qt runtime).
+
 What the console commands and lines become in the window. The rules are one set with the console. Actions in the window enter `[loop]` as
 the same commands ([`concurrency.md`](concurrency.md) chapter 1 Threads).
 

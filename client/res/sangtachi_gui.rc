@@ -1,0 +1,2 @@
+// Executable icon (architecture.md 3.5 GUI executable). Qt also uses IDI_ICON1 as the window icon.
+IDI_ICON1 ICON "sangtachi.ico"

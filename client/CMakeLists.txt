@@ -118,6 +118,7 @@ if(SANGTACHI_BUILD_GUI)
         src/ui/gui_main.cpp
         src/ui/main_window.cpp
         src/client_process.cpp
+        res/sangtachi_gui.rc
     )
     if(SANGTACHI_TEST_BUILD)
         target_compile_definitions(sangtachi_gui PRIVATE SANGTACHI_TEST_BUILD)

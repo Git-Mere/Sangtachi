@@ -609,6 +609,10 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 기본값만 쓰고, STUN 서버는 위 기본 목록을 쓰고, 어댑터는 늘 만든다. 기본값이 빈 채로 GUI 대상을 설정하면 설정이 멈춘다. 결정은
 [ADR 0034](decisions/0034-phase-8-착수-전-결정.md) 다.
 
+**아이콘.** 실행 파일과 창의 아이콘은 [`client/res/sangtachi.ico`](../../client/res/sangtachi.ico) 다. Windows 리소스로 실행 파일에
+넣는다. 창 안에는 그림을 두지 않는다. Qt 그림 플러그인을 쓰지 않으므로 배포물 구성은 그대로다([`windows-prereq.md`](windows-prereq.md)
+Qt 런타임).
+
 콘솔의 명령과 줄이 창에서 무엇이 되는지다. 규칙은 콘솔과 한 벌이다. 창의 조작은 같은 명령으로 `[loop]` 에 들어간다
 ([`concurrency.md`](concurrency.md) 1장 스레드).
 

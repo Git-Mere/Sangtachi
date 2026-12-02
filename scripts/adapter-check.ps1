@@ -242,7 +242,7 @@ function Scenario-UpLeaveQuit {
 
 function Scenario-Second {
     $a = Start-Client 'ad-first' @() $script:testExe -Adapter
-    $b = Start-Logged 'ad-second' $script:testExe ("--server 127.0.0.1:$script:cpPort --name second --stun 127.0.0.1:$($script:stunPorts[0]) --stun 127.0.0.1:$($script:stunPorts[1])") $script:repoRoot
+    $b = Start-Logged 'ad-second' $script:testExe ("--server-pin $script:serverPin --server 127.0.0.1:$script:cpPort --name second --stun 127.0.0.1:$($script:stunPorts[0]) --stun 127.0.0.1:$($script:stunPorts[1])") $script:repoRoot
     $script:clients += $b
     $exited = $b.proc.WaitForExit(60000)
     Check 'second: the second process exits' $exited
@@ -266,7 +266,7 @@ function Scenario-Firewall {
     $rule = $firewallRules[0]
     Disable-NetFirewallRule -DisplayName $rule -ErrorAction Stop
     try {
-        $b = Start-Logged 'fw-disabled' $script:testExe ("--server 127.0.0.1:$script:cpPort --name fwoff --stun 127.0.0.1:$($script:stunPorts[0]) --stun 127.0.0.1:$($script:stunPorts[1])") $script:repoRoot
+        $b = Start-Logged 'fw-disabled' $script:testExe ("--server-pin $script:serverPin --server 127.0.0.1:$script:cpPort --name fwoff --stun 127.0.0.1:$($script:stunPorts[0]) --stun 127.0.0.1:$($script:stunPorts[1])") $script:repoRoot
         $script:clients += $b
         $exited = $b.proc.WaitForExit(90000)
         Check 'firewall: a disabled rule makes startup fail' $exited

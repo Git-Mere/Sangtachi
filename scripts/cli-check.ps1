@@ -28,6 +28,9 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 # --server 는 Phase 3 이후 필수다 (architecture.md 3.5 기동 입력). 기동하는 케이스는 닫힌 루프백
 # 포트를 준다. 로비 명령이 없으면 제어 요청이 나가지 않으므로 그 포트에 연결하지 않는다.
 $srv = '127.0.0.1:9'
+# 서버 공개키 고정값 (architecture.md 3.5, control_plane.md 3.6). 시험 빌드에는 빌드에 넣은 고정값이 없어 필수다.
+# Start-Client 가 모든 케이스의 앞에 붙인다. --server-pin 을 직접 주는 케이스와 nopin 케이스에는 붙이지 않는다.
+$pin = (Get-Content -Raw (Join-Path (Split-Path -Parent $PSScriptRoot) 'control-server\tests\tls\pin.txt')).Trim()
 # 표시 이름. 기동하는 케이스가 쓴다. 없으면 기본 이름이다 (architecture.md 3.5 기동 입력).
 $nm = 'Alice'
 
@@ -92,6 +95,13 @@ $cases = @(
     @{ args = @('--server', $srv, '--name', $nm, '--telemetry');                    expect = 2; contains = 'reason=missing_value arg=--telemetry' }
     # [telemetry] 를 띄운 뒤의 기동 실패도 그 스레드를 거두고 기동 실패 코드로 끝난다.
     @{ args = @('--server', '1.0x7f', '--name', $nm, '--telemetry', '127.0.0.1:9'); expect = 2; contains = 'ERROR control.server reason=resolve_failed' }
+
+    # 서버 공개키 고정값 (architecture.md 3.5, control_plane.md 3.6). 형식 판정의 케이스 표는 단위 시험(control/tls_test.cpp)이 갖는다.
+    @{ args = @('--server', $srv, '--name', $nm); nopin = $true;                       expect = 2; contains = 'ERROR args.invalid reason=missing_pin arg=--server-pin' }
+    @{ args = @('--server', $srv, '--name', $nm, '--server-pin', 'sha256//AAAA');     expect = 2; contains = 'ERROR args.invalid reason=bad_pin arg=sha256//AAAA' }
+    @{ args = @('--server', $srv, '--name', $nm, '--server-pin');                     expect = 2; contains = 'reason=missing_value arg=--server-pin' }
+    # 제어 서버 주소가 먼저다.
+    @{ args = @(); nopin = $true;                                                       expect = 2; contains = 'reason=missing_server arg=--server' }
 )
 
 # 인자 하나를 Windows 명령줄 규칙대로 감싼다.
@@ -117,7 +127,8 @@ function Format-Argument([string]$value) {
 #
 # 표준 오류는 직접 읽는다. 파이프라인에 섞으면 PowerShell 이 ErrorRecord 로 감싸
 # 원래 줄을 그대로 볼 수 없다.
-function Start-Client([string]$path, [string[]]$argList, [switch]$Adapter) {
+function Start-Client([string]$path, [string[]]$argList, [switch]$Adapter, [switch]$NoPin) {
+    if (-not $NoPin -and $argList -notcontains '--server-pin') { $argList = @('--server-pin', $pin) + $argList }
     # 이 검사는 관리자 권한 없이 돈다. 가상 어댑터를 만들지 않는다 (architecture.md 3.5 의 --no-adapter).
     # 앞에 붙인다. 뒤에 붙이면 값이 빠진 옵션(`--server` 하나)이 이것을 값으로 읽어 다른 오류가 된다.
     if (-not $Adapter) { $argList = @('--no-adapter') + $argList }
@@ -173,7 +184,7 @@ function Complete-Client($run) {
 
 $failed = 0
 foreach ($c in $cases) {
-    $r = Complete-Client (Start-Client $exe $c.args)
+    $r = Complete-Client (Start-Client $exe $c.args -NoPin:([bool]$c.nopin))
     if ($r.error) {
         Write-Host ("FAIL  [{0}] {1}" -f ($c.args -join ' '), $r.error)
         $failed++

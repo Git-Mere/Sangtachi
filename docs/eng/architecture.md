@@ -338,6 +338,8 @@ Configuration is environment variables. They are read by the same rules as the c
 | `SANGTACHI_TM_CP_TABLE` | Control plane table name read for the room check | None. Required |
 | `AWS_REGION` | Region | None. Required |
 | `SANGTACHI_TM_ENDPOINT` | DynamoDB endpoint URL override. For local tests | None |
+| `SANGTACHI_TM_TLS_CERT` | Server certificate PEM file path. The same certificate as the control server ([`control_plane.md`](control_plane.md) 3.6 TLS) | None. Required |
+| `SANGTACHI_TM_TLS_KEY` | Server private key PEM file path. The same key as the control server | None. Required |
 
 - Deployment is one systemd service, `sangtachi-tm.service`. Its system user and configuration file are also separate from the control
   server. The deployment tool is [`tools/cp-deploy`](../../tools/cp-deploy/README.md), extended to choose a target

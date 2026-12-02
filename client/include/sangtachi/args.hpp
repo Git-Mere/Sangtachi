@@ -8,6 +8,7 @@
 // | 입력 | 필수 | 없거나 어긋나면 |
 // |------|------|-----------------|
 // | `--server` | 빌드에 넣은 기본 주소가 없으면 예 | MissingServer |
+// | `--server-pin` | 빌드에 넣은 기본 고정값이 없으면 예. 제어 서버 주소가 늘 있으므로 늘 필요하다 | MissingPin |
 // | `--room` | `player` 는 항상 | MissingRoom |
 // | `--room` 을 `host` 에 | 주면 기동 실패 | RoomWithHost |
 // | `--room` 을 역할 없이 | 주면 기동 실패 | RoomWithoutRole |
@@ -24,6 +25,8 @@
 // 옵션은 `--이름 값` 꼴만 받는다. `--이름=값` 은 알 수 없는 인자다. 값이 없는 스위치는 `--no-adapter`
 // 하나다. 뒤에 값을 주면 그 값은 역할 자리의 위치 인자로 읽힌다. 한 가지 꼴만 받으면
 // 시험이 볼 경우의 수가 반으로 준다.
+
+#include "sangtachi/control/tls.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +72,9 @@ struct Args {
     bool no_adapter = false;
     // 텔레메트리 서비스 주소 (architecture.md 3.5). 이 인자도 빌드 기본값도 없으면 비어 있고 텔레메트리를 끈다.
     std::optional<HostPort> telemetry;
+    // 서버 공개키 고정값 (architecture.md 3.5, control_plane.md 3.6). 제어 서버와 텔레메트리 서비스가 같이 쓴다.
+    // 성공한 결과에는 늘 있다.
+    std::optional<control::tls::Pin> server_pin;
 };
 
 // 실패 이유. 로그에 싣는 값이라 토큰이 바뀌면 시험도 같이 낡는다.
@@ -92,6 +98,8 @@ enum class ArgError {
     MissingRoom,      // player 인데 --room 이 없다
     RoomWithoutRole,  // 역할 없이 --room 을 줬다. Phase 3 이후 기동 실패다
     BadName,          // --name 이 control_plane.md 2.7 의 형식이 아니다
+    BadPin,           // --server-pin 이나 빌드에 넣은 고정값이 control_plane.md 3.6 의 형식이 아니다
+    MissingPin,       // --server-pin 도 빌드에 넣은 기본 고정값도 없다
 };
 
 // 로그와 시험이 쓰는 고정 토큰.
@@ -113,9 +121,12 @@ struct ParseResult {
 // 없을 때만 쓰고 --server 와 같은 형식 검사를 한다. 비어 있으면 --server 가 필수다.
 // default_telemetry 는 빌드에 넣은 텔레메트리 서비스 주소다 (CMake 의 SANGTACHI_DEFAULT_TELEMETRY). --telemetry
 // 가 없을 때만 쓰고 같은 형식 검사를 한다. 틀리면 기동 실패다. 둘 다 없으면 Args::telemetry 가 비어 있다.
+// default_pin 은 빌드에 넣은 서버 공개키 고정값이다 (CMake 의 SANGTACHI_SERVER_PIN). --server-pin 이 없을 때만 쓰고
+// 같은 형식 검사(control::tls::parse_pin)를 한다. 비어 있으면 --server-pin 이 필수다.
 [[nodiscard]] ParseResult parse_args(std::span<const std::string_view> argv,
                                      std::string_view default_server = {},
-                                     std::string_view default_telemetry = {});
+                                     std::string_view default_telemetry = {},
+                                     std::string_view default_pin = {});
 
 // 기본 표시 이름의 꼴. `user_` 뒤에 ASCII 소문자와 숫자 8자다. 붙임표는 control_plane.md 2.7 의
 // 문자 집합에 없어서 밑줄을 쓴다.

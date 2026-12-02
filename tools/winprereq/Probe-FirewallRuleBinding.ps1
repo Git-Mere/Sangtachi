@@ -25,7 +25,8 @@ $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\Fire
 function Start-Client([string]$errPath) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $exe
-    $info.Arguments = '--server 127.0.0.1:9 --name probe --stun 127.0.0.1:9 --stun 127.0.0.1:19'
+    # 고정값은 형식만 맞으면 된다. 닫힌 포트라 연결하지 않는다 (architecture.md 3.5).
+    $info.Arguments = '--server 127.0.0.1:9 --server-pin sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= --name probe --stun 127.0.0.1:9 --stun 127.0.0.1:19'
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
     $info.RedirectStandardError = $true

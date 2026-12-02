@@ -11,7 +11,7 @@
 // | 가득 찼을 때 | submit 이 거짓을 돌려주고 control_queue_dropped 를 올린다. 시도를 끝내는 것은 부르는 쪽이다 |
 // | 미결 요청 | 한 번에 하나는 `[loop]` 쪽 규칙이다. 이 객체는 강제하지 않는다. 강제하면 위 행의 경로가 죽는다 |
 // | 깨우기 | `[control]` 은 종료 이벤트와 요청 이벤트(자동 리셋)를 기다린다. `[loop]` 는 응답 이벤트(자동 리셋, 2장 대기의 순위 4)로 깨어난다 |
-// | 소켓 | 요청마다 새 TCP 소켓. control/exchange.hpp |
+// | 소켓 | 요청마다 새 TCP 소켓과 TLS. control/exchange.hpp. 서버 공개키 고정값은 start 가 받아 든다 |
 // | DNS | 스레드가 시작하자마자 한 번. 결과 IPv4 하나가 이 스레드의 유일한 상태다 |
 // | 종료 | 종료 이벤트를 보면 진행 중인 요청을 버리고 소켓을 닫고 돌아온다 |
 //
@@ -36,6 +36,7 @@
 
 #include "sangtachi/control/exchange.hpp"
 #include "sangtachi/control/http.hpp"
+#include "sangtachi/control/tls.hpp"
 #include "sangtachi/counters.hpp"
 #include "sangtachi/network/endpoint.hpp"
 #include "sangtachi/network/wsa.hpp"
@@ -80,10 +81,12 @@ public:
     // `[control]` 을 띄운다. 그 스레드는 먼저 host 를 한 번 해석한다 (platform::resolve_ipv4.
     // 숫자 모양의 이름을 묻지 않는 규칙이 거기 있다). 결과는 wait_resolved 로 받는다.
     //
+    // pin 은 서버 공개키 고정값이다 (control_plane.md 3.6). 모든 요청이 이 값으로 서버를 확인한다.
     // shutdown_event 는 복제해서 든다. 이벤트나 스레드를 만들지 못하면 널이다.
     // Winsock 초기화가 실패하면 network::WsaStartupError 를 던진다.
     [[nodiscard]] static std::unique_ptr<ControlChannel> start(std::string host,
                                                                std::uint16_t port,
+                                                               const tls::Pin& pin,
                                                                platform::WaitHandle shutdown_event,
                                                                Counters& counters,
                                                                const ExchangeTimeouts& timeouts = {});
@@ -120,7 +123,7 @@ public:
     [[nodiscard]] bool join_for(std::uint32_t timeout_ms);
 
 private:
-    ControlChannel(Counters& counters, const ExchangeTimeouts& timeouts);
+    ControlChannel(const tls::Pin& pin, Counters& counters, const ExchangeTimeouts& timeouts);
 
     void run(std::string host, std::uint16_t port);
     void serve(const network::Endpoint& server);
@@ -130,6 +133,7 @@ private:
 
     // 소멸 순서가 뜻을 갖는다. Winsock 참조가 맨 먼저 생기고 맨 나중에 사라진다.
     network::WsaContext wsa_;
+    tls::Pin pin_;
     Counters& counters_;  // `[loop]` 소유. submit 에서만 만진다
     ExchangeTimeouts timeouts_;
 

@@ -1872,7 +1872,7 @@ enough for the Phase 3 verification. Diagnostics that need to know which room us
 
 ### 7.6 Configuration and Deployment
 
-Configuration is environment variables. There is no file. There are only four values.
+Configuration is environment variables. There is no configuration file. There are only six values.
 
 | Variable | Meaning | Default |
 |------|-----|--------|
@@ -1880,6 +1880,8 @@ Configuration is environment variables. There is no file. There are only four va
 | `SANGTACHI_CP_TABLE` | DynamoDB table name | None. **Required** |
 | `AWS_REGION` | Region | None. Required. Standard `boto3` variable |
 | `SANGTACHI_CP_ENDPOINT` | DynamoDB endpoint URL override. For local tests | None. If absent, the region default |
+| `SANGTACHI_CP_TLS_CERT` | Server certificate PEM file path (3.6 TLS) | None. **Required** |
+| `SANGTACHI_CP_TLS_KEY` | Server private key PEM file path (3.6 TLS) | None. **Required** |
 
 **There is no variable through which the server receives credentials.** On EC2 it is an IAM role
 ([ADR 0004](decisions/0004-state-store-dynamodb.md) decision 5).
@@ -1894,11 +1896,12 @@ profile and config files from being read.
 
 Deployment is **one systemd service.** `Restart=always`. There is no restart recovery procedure
 (6.1), so restarts are cheap. If a required variable is missing or has a wrong format, the process
-ends right away with exit code 2. If startup after the configuration check fails, such as listening
-or setting up signal handling, the exit code is 1. Either way, it emits only one fixed-text line and
+ends right away with exit code 2. If startup after the configuration check fails, such as listening,
+setting up signal handling, or reading the certificate and key files, the exit code is 1. Either way, it emits only one fixed-text line and
 does not emit variable values or exception tracebacks. The startup failure text carries only one
 name. For an OS error it is that error's name (for example `EADDRINUSE`, or `OSError` for an unknown
-number), and for any other exception it is the exception class name. This rule applies to failures
+number), and for any other exception it is the exception class name. `ssl.SSLError` uses the class
+name, because its number is not an OS error number. This rule applies to failures
 before listening succeeds. Exceptions after listening propagate as they are.
 
 **Shutdown.** On `SIGINT` or `SIGTERM`, the server closes the listener, emits the counters, and ends.

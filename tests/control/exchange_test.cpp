@@ -10,13 +10,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 // 시험 케이스 이름은 ASCII 로만 적는다. 이유는 network/wsa_test.cpp 머리에 있다.
 //
-// control_plane.md 8.2 시간 제한과 3.5 의 "Content-Length 만큼 읽으면 멈춘다" 를 루프백 서버로
+// control_plane.md 3.6 TLS, 8.2 시간 제한과 3.5 의 "Content-Length 만큼 읽으면 멈춘다" 를 루프백 서버로
 // 본다. 시간 제한은 짧은 값을 넣어 돌리고, 문서의 기본값(3초)으로 도는 케이스는 하나만 둔다.
 
 using sangtachi::control::exchange;
@@ -31,10 +33,17 @@ using sangtachi_test::closed_port;
 using sangtachi_test::http_reply;
 using sangtachi_test::LoopbackServer;
 using sangtachi_test::Script;
+using sangtachi_test::TlsMode;
 
 namespace {
 
 constexpr std::uint32_t kLoopback = 0x7F000001u;
+
+// 시험 서버 인증서의 고정값 (control-server/tests/tls/pin.txt).
+const sangtachi::control::tls::Pin& pin() {
+    static const sangtachi::control::tls::Pin value = sangtachi_test::test_pin();
+    return value;
+}
 
 std::string sample_request() {
     auto bytes = sangtachi::control::http::build_request("127.0.0.1:8000",
@@ -68,7 +77,7 @@ TEST_CASE("exchange: a normal response is returned whole and the request arrives
 
     const std::string request = sample_request();
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), request, nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), request, nullptr, short_timeouts());
 
     REQUIRE(r.status == ExchangeStatus::kComplete);
     REQUIRE(r.complete());
@@ -89,7 +98,7 @@ TEST_CASE("exchange: stops at Content-Length without waiting for EOF", "[control
 
     const auto start = monotonic_ms();
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     const auto elapsed = monotonic_ms() - start;
 
     REQUIRE(r.status == ExchangeStatus::kComplete);
@@ -104,7 +113,7 @@ TEST_CASE("exchange: bytes after the body are cut at the boundary", "[control][e
     LoopbackServer server({script});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kComplete);
     REQUIRE(r.response == reply);
 }
@@ -117,7 +126,7 @@ TEST_CASE("exchange: an empty body completes at the head", "[control][exchange]"
     LoopbackServer server({script});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kComplete);
     REQUIRE(r.response == http_reply(""));
 }
@@ -129,7 +138,7 @@ TEST_CASE("exchange: the server closing before the boundary is closed_early",
     LoopbackServer server({Script{"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{}"}});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kClosedEarly);
     REQUIRE(r.response.empty());
 }
@@ -142,7 +151,7 @@ TEST_CASE("exchange: an oversized head is a bad response", "[control][exchange]"
     LoopbackServer server({script});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kBadResponse);
     REQUIRE(r.frame_error == sangtachi::control::http::ResponseError::kHeaderTooLarge);
 }
@@ -155,7 +164,7 @@ TEST_CASE("exchange: a body at MAX_RESPONSE_BYTES is returned whole", "[control]
     LoopbackServer server({Script{http_reply(body)}});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kComplete);
     REQUIRE(r.response == http_reply(body));
 }
@@ -169,7 +178,7 @@ TEST_CASE("exchange: a body over MAX_RESPONSE_BYTES is a bad response", "[contro
     LoopbackServer server({script});
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
     REQUIRE(r.status == ExchangeStatus::kBadResponse);
     REQUIRE(r.frame_error == sangtachi::control::http::ResponseError::kBodyTooLarge);
 }
@@ -181,7 +190,7 @@ TEST_CASE("exchange: a silent server times out at io_ms", "[control][exchange]")
     LoopbackServer server({script});
 
     const auto start = monotonic_ms();
-    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), sample_request(),
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(),
                                       nullptr, short_timeouts(300));
     const auto elapsed = monotonic_ms() - start;
 
@@ -200,7 +209,7 @@ TEST_CASE("exchange: a dripping server cannot stretch the receive phase", "[cont
     LoopbackServer server({script});
 
     const auto start = monotonic_ms();
-    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), sample_request(),
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(),
                                       nullptr, short_timeouts(500));
     const auto elapsed = monotonic_ms() - start;
 
@@ -218,7 +227,7 @@ TEST_CASE("exchange: the documented 3 second receive limit holds against a silen
 
     const auto start = monotonic_ms();
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr);
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr);
     const auto elapsed = monotonic_ms() - start;
 
     REQUIRE(r.status == ExchangeStatus::kRecvTimeout);
@@ -234,7 +243,7 @@ TEST_CASE("exchange: a refused connection is connect_failed, not a timeout",
     ExchangeTimeouts t;
     t.io_ms = 1000;
     const auto start = monotonic_ms();
-    const ExchangeResult r = exchange(Endpoint(kLoopback, closed_port()), sample_request(), nullptr, t);
+    const ExchangeResult r = exchange(Endpoint(kLoopback, closed_port()), pin(), sample_request(), nullptr, t);
     const auto elapsed = monotonic_ms() - start;
 
     REQUIRE(r.status == ExchangeStatus::kConnectFailed);
@@ -250,7 +259,7 @@ TEST_CASE("exchange: the connect limit is honored", "[control][exchange]") {
     ExchangeTimeouts t;
     t.connect_ms = 0;
     t.io_ms = 1000;
-    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), sample_request(), nullptr, t);
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, t);
     REQUIRE(r.status == ExchangeStatus::kConnectTimeout);
 }
 
@@ -262,7 +271,7 @@ TEST_CASE("exchange: a signaled abort event stops the connect", "[control][excha
     REQUIRE(sangtachi::platform::signal_event(abort));
 
     const ExchangeResult r =
-        exchange(Endpoint(kLoopback, server.port()), sample_request(), abort, short_timeouts());
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), abort, short_timeouts());
     sangtachi::platform::close_event(abort);
     REQUIRE(r.status == ExchangeStatus::kAborted);
 }
@@ -283,7 +292,7 @@ TEST_CASE("exchange: an abort while waiting for the response returns promptly",
     });
 
     const auto start = monotonic_ms();
-    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), sample_request(), abort,
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), abort,
                                       short_timeouts(5000));
     const auto elapsed = monotonic_ms() - start;
     signaler.join();
@@ -301,23 +310,23 @@ TEST_CASE("exchange: no socket leaks across success and failure paths", "[contro
     auto round = [&] {
         {
             LoopbackServer ok({Script{http_reply("{}")}});
-            REQUIRE(exchange(Endpoint(kLoopback, ok.port()), request, nullptr, short_timeouts()).complete());
+            REQUIRE(exchange(Endpoint(kLoopback, ok.port()), pin(), request, nullptr, short_timeouts()).complete());
         }
         {
             LoopbackServer early({Script{"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{}"}});
-            REQUIRE(exchange(Endpoint(kLoopback, early.port()), request, nullptr, short_timeouts())
+            REQUIRE(exchange(Endpoint(kLoopback, early.port()), pin(), request, nullptr, short_timeouts())
                         .status == ExchangeStatus::kClosedEarly);
         }
         {
             LoopbackServer bad({Script{"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}"}});
-            REQUIRE(exchange(Endpoint(kLoopback, bad.port()), request, nullptr, short_timeouts())
+            REQUIRE(exchange(Endpoint(kLoopback, bad.port()), pin(), request, nullptr, short_timeouts())
                         .status == ExchangeStatus::kBadResponse);
         }
         {
             LoopbackServer slow({Script{http_reply("{}")}});
             ExchangeTimeouts t;
             t.connect_ms = 0;
-            REQUIRE(exchange(Endpoint(kLoopback, slow.port()), request, nullptr, t).status ==
+            REQUIRE(exchange(Endpoint(kLoopback, slow.port()), pin(), request, nullptr, t).status ==
                     ExchangeStatus::kConnectTimeout);
         }
     };
@@ -331,4 +340,121 @@ TEST_CASE("exchange: no socket leaks across success and failure paths", "[contro
     INFO("before=" << before << " after=" << after);
     // 한 바퀴에 소켓 넷이다. 열 바퀴에 하나라도 흘리면 열 개 이상 는다.
     REQUIRE(after < before + 8);
+}
+
+// ---------------------------------------------------------------- TLS (control_plane.md 3.6, 8.2)
+
+TEST_CASE("exchange: the test pin is the one in pin.txt", "[control][exchange][tls]") {
+    // 아래 케이스가 늘 불일치로 끝나는 고장(읽지 못한 파일, 빈 고정값)을 먼저 막는다.
+    REQUIRE(pin() != sangtachi::control::tls::Pin{});
+}
+
+TEST_CASE("exchange: a pin mismatch sends no request bytes", "[control][exchange][tls]") {
+    // 고정값이 다르면 요청을 보내지 않는다. 핸드셰이크의 마지막 바이트도 보내지 않으므로 서버의 핸드셰이크가
+    // 끝나지 않는다 (control_plane.md 3.6).
+    const WsaContext wsa;
+    LoopbackServer server({Script{http_reply("{}")}});
+    sangtachi::control::tls::Pin wrong = pin();
+    wrong[31] ^= 0x01;
+
+    const ExchangeResult r =
+        exchange(Endpoint(kLoopback, server.port()), wrong, sample_request(), nullptr, short_timeouts());
+    REQUIRE(r.status == ExchangeStatus::kPinMismatch);
+    REQUIRE_FALSE(r.complete());
+    REQUIRE(server.wait_requests(1, 3000));
+    server.stop();
+    REQUIRE(server.handshakes() == 0);
+    REQUIRE(server.requests() == std::vector<std::string>{""});
+}
+
+TEST_CASE("exchange: a TLS 1.2 server is refused", "[control][exchange][tls]") {
+    const WsaContext wsa;
+    Script script{http_reply("{}")};
+    script.tls = TlsMode::kTls12Only;
+    LoopbackServer server({script});
+
+    const ExchangeResult r =
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
+    REQUIRE(r.status == ExchangeStatus::kTlsFailed);
+    server.stop();
+    REQUIRE(server.handshakes() == 0);
+}
+
+TEST_CASE("exchange: a server closing before the handshake is tls_failed", "[control][exchange][tls]") {
+    // 서버가 처리 중 요청 자리가 없을 때 응답 없이 끊는 것이다 (control_plane.md 7.2). 일시 오류다 (8.3).
+    const WsaContext wsa;
+    Script script;
+    script.tls = TlsMode::kCloseAtAccept;
+    LoopbackServer server({script});
+
+    const ExchangeResult r =
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
+    REQUIRE(r.status == ExchangeStatus::kTlsFailed);
+}
+
+TEST_CASE("exchange: a plaintext server is tls_failed", "[control][exchange][tls]") {
+    // 평문으로 되돌아가지 않는다 (control_plane.md 3.6).
+    const WsaContext wsa;
+    Script script{http_reply(R"({"ok":true})")};
+    script.tls = TlsMode::kPlain;
+    script.hold_ms = 2000;
+    LoopbackServer server({script});
+
+    const ExchangeResult r =
+        exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, short_timeouts());
+    REQUIRE(r.status == ExchangeStatus::kTlsFailed);
+    REQUIRE(r.response.empty());
+}
+
+TEST_CASE("exchange: the handshake is bounded by the connect limit, not io_ms", "[control][exchange][tls]") {
+    // connect 와 핸드셰이크를 합쳐 connect_ms 안이다 (control_plane.md 8.2). io_ms 를 길게 두어 마감을 io_ms 로
+    // 잡는 구현이 걸리게 한다.
+    const WsaContext wsa;
+    Script script;
+    script.tls = TlsMode::kStall;
+    LoopbackServer server({script});
+    ExchangeTimeouts t;
+    t.connect_ms = 300;
+    t.io_ms = 5000;
+
+    const auto start = monotonic_ms();
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), nullptr, t);
+    const auto elapsed = monotonic_ms() - start;
+
+    REQUIRE(r.status == ExchangeStatus::kTlsTimeout);
+    // GetTickCount64 의 눈금(약 15.6ms)만큼 짧게 보일 수 있다.
+    REQUIRE(elapsed >= 250);
+    REQUIRE(elapsed < 1500);
+}
+
+TEST_CASE("exchange: an abort during the handshake returns promptly", "[control][exchange][tls]") {
+    const WsaContext wsa;
+    Script script;
+    script.tls = TlsMode::kStall;
+    LoopbackServer server({script});
+    auto* abort = sangtachi::platform::create_event(sangtachi::platform::ResetMode::Manual);
+    REQUIRE(abort != nullptr);
+    ExchangeTimeouts t;
+    t.connect_ms = 5000;
+    t.io_ms = 5000;
+
+    std::thread signaler([abort] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        sangtachi::platform::signal_event(abort);
+    });
+    const auto start = monotonic_ms();
+    const ExchangeResult r = exchange(Endpoint(kLoopback, server.port()), pin(), sample_request(), abort, t);
+    const auto elapsed = monotonic_ms() - start;
+    signaler.join();
+    sangtachi::platform::close_event(abort);
+
+    REQUIRE(r.status == ExchangeStatus::kAborted);
+    REQUIRE(elapsed < 1500);
+}
+
+TEST_CASE("exchange: TLS status tokens are stable", "[control][exchange][tls]") {
+    // 로그의 control.transport 가 싣는다 (ADR 0050 결정 9).
+    REQUIRE(sangtachi::control::to_token(ExchangeStatus::kTlsFailed) == "tls_failed");
+    REQUIRE(sangtachi::control::to_token(ExchangeStatus::kTlsTimeout) == "tls_timeout");
+    REQUIRE(sangtachi::control::to_token(ExchangeStatus::kPinMismatch) == "pin_mismatch");
 }

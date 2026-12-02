@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CP_ROOT = ROOT.parent / "control-server"
 _SRC = Path(os.environ.get("TM_SRC") or ROOT).resolve()
 sys.path.insert(0, str(CP_ROOT))
+sys.path.insert(0, str(CP_ROOT / "tests"))  # tlskit: 시험용 TLS 인증서 (control-server/tests/tls)
 sys.path.insert(0, str(_SRC))
 
 import pytest  # noqa: E402

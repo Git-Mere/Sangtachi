@@ -18,6 +18,7 @@ target_sources(sangtachi_core PRIVATE
     control/lobby.cpp
     control/ops.cpp
     control/runner.cpp
+    control/tls.cpp
     network/endpoint.cpp
     network/stun.cpp
     network/stun_client.cpp

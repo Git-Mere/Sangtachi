@@ -5,12 +5,18 @@
 
 import asyncio
 import json
+import ssl
 
 import pytest
 
 from controlplane import log
 from controlplane.errors import OpError
 from telemetry import server as tm
+
+import tlskit
+
+SERVER_CTX = tlskit.server_context()
+CLIENT_CTX = tlskit.client_context()
 
 
 class Clock:
@@ -27,7 +33,7 @@ def http(path="/v1/report", body=b"{}", extra=b""):
 
 
 async def send(port, raw):
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=CLIENT_CTX, server_hostname="t")
     writer.write(raw)
     await writer.drain()
     out = await reader.read()
@@ -71,7 +77,7 @@ def lines():
 def make(spy=None, *, global_clock=None, rate_clock=None, **kw):
     spy = spy or Spy()
     g = tm.GlobalRate(clock=global_clock or Clock())
-    return tm.build_server(spy, lambda: {"metrics_put_error": 2}, global_rate=g,
+    return tm.build_server(spy, lambda: {"metrics_put_error": 2}, global_rate=g, ssl_context=SERVER_CTX,
                            rate_clock=rate_clock or Clock(), **kw), spy, g
 
 
@@ -155,14 +161,36 @@ def test_global_rate_table(times, expected):
 
 
 def test_inflight_unavailable():
+    # control_plane.md 7.2: 자리가 없으면 핸드셰이크도 응답도 없이 끊는다. unavailable 에 센다 (3.4 로그와 카운터).
     server, spy, _ = make(max_inflight=0)
 
     async def go(port):
-        return await send(port, http())
+        with pytest.raises((ConnectionError, ssl.SSLError)):
+            await send(port, http())
 
-    assert asyncio.run(running(server, go)) == (503, {"ok": False, "error": "unavailable", "message": "unavailable"})
+    asyncio.run(running(server, go))
     assert spy.calls == 0
     assert server.counter_values()["unavailable"] == 1
+
+
+def test_plaintext_is_tls_error(lines):
+    # control_plane.md 3.6: 평문 리스너는 없다. 평문 요청은 핸드셰이크 실패라 응답 없이 닫고 tls_error 를 센다.
+    server, spy, _ = make()
+
+    async def go(port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(http())
+        await writer.drain()
+        try:
+            return await reader.read()
+        except ConnectionError:
+            return b""
+        finally:
+            writer.close()
+
+    assert asyncio.run(running(server, go)) == b""
+    assert spy.calls == 0
+    assert server.counter_values()["tls_error"] == 1
 
 
 SIZE_CASES = [

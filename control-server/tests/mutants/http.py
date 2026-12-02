@@ -336,7 +336,7 @@ MUTANTS = [
          kills=[S("split-pieces"), T("short-body-timeout")],
          why="본문이 머리와 따로 늦게 오면 기다려 읽는다"),
     dict(id="http-timeout-per-read", path=P,
-         old="            req = await asyncio.wait_for(read_request(reader, paths), read_timeout_s)\n",
+         old="            req = await asyncio.wait_for(read(), read_timeout_s)\n",
          new='            req = await read_request(type("PerRead", (), {'
              '"read": lambda s, n: asyncio.wait_for(reader.read(n), read_timeout_s), '
              '"readexactly": lambda s, n: asyncio.wait_for(reader.readexactly(n), read_timeout_s)})(), paths)\n',

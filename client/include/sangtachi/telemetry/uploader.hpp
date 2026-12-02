@@ -7,8 +7,8 @@
 // | 큐 | SpscRing 256 항목. 생산자 `[loop]`, 소비자 `[telemetry]` |
 // | 가득 찼을 때 | push 가 새 레코드를 버리고 telemetry_queue_dropped 를 올린다. 기다리지 않는다 |
 // | 깨우기 | 종료 이벤트를 1초 상한으로 기다리고 깨면 큐를 비운다. push 마다 신호하지 않는다 |
-// | 업로드 | 레코드마다 서비스 주소를 이 스레드에서 해석하고 새 TCP 연결로 `POST /v1/report` 하나 (control/exchange.hpp) |
-// | 시간 제한 | connect, 송신, 수신 모두 1.5초 |
+// | 업로드 | 레코드마다 서비스 주소를 이 스레드에서 해석하고 새 TCP 연결 위의 TLS 로 `POST /v1/report` 하나 (control/exchange.hpp). 고정값은 제어 서버와 같다 |
+// | 시간 제한 | connect 와 TLS 핸드셰이크를 합쳐, 송신, 수신 모두 1.5초 |
 // | 응답 | control_plane.md 3.5 의 1~6. `ok` 가 true 가 아니면 실패다 |
 // | 실패 | 재시도하지 않는다. telemetry_upload_failed 를 올리고 WARN `telemetry.upload_failed` 한 줄 |
 // | 종료 | 업로드 사이마다 종료 이벤트를 본다. 보면 정리 완료(cleanup_done)를 기다린 뒤 남은 것을 비우고 끝난다 |
@@ -28,6 +28,7 @@
 // Winsock 참조와 종료 이벤트 복제본을 따로 드는 이유는 control/channel.hpp 와 같다.
 
 #include "sangtachi/control/exchange.hpp"
+#include "sangtachi/control/tls.hpp"
 #include "sangtachi/counters.hpp"
 #include "sangtachi/network/wsa.hpp"
 #include "sangtachi/platform/wait.hpp"
@@ -59,10 +60,12 @@ struct QueuedRecord {
 class Uploader {
 public:
     // `[telemetry]` 를 띄운다. shutdown_event 는 복제해서 든다. host 와 port 는 기동 인자 검사를 지난 값이다.
+    // pin 은 서버 공개키 고정값이다 (control_plane.md 3.6).
     // Host 헤더를 만들 수 없거나 이벤트나 스레드를 만들지 못하면 널이다.
     // Winsock 초기화가 실패하면 network::WsaStartupError 를 던진다.
     [[nodiscard]] static std::unique_ptr<Uploader> start(
-        std::string host, std::uint16_t port, platform::WaitHandle shutdown_event, Counters& counters,
+        std::string host, std::uint16_t port, const control::tls::Pin& pin,
+        platform::WaitHandle shutdown_event, Counters& counters,
         const control::ExchangeTimeouts& timeouts = {kSocketTimeoutMs, kSocketTimeoutMs});
 
     ~Uploader();
@@ -89,8 +92,8 @@ public:
     [[nodiscard]] bool join_for(std::uint32_t timeout_ms);
 
 private:
-    Uploader(std::string host, std::uint16_t port, std::string host_header, Counters& counters,
-             const control::ExchangeTimeouts& timeouts);
+    Uploader(std::string host, std::uint16_t port, const control::tls::Pin& pin, std::string host_header,
+             Counters& counters, const control::ExchangeTimeouts& timeouts);
 
     void run();
     // 업로드 하나. 실패면 세고 로그 한 줄을 낸다.
@@ -100,6 +103,7 @@ private:
     network::WsaContext wsa_;
     std::string host_;
     std::uint16_t port_;
+    control::tls::Pin pin_;
     std::string host_header_;
     Counters& counters_;  // `[loop]` 소유. push 에서만 만진다
     control::ExchangeTimeouts timeouts_;

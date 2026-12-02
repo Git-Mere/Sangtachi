@@ -91,7 +91,7 @@ Phase 9 field measurements from Nov 2026. Each trial started a console player fr
 
 - Windows 10 / 11 x64
 - Visual Studio 2022 or later with the **Desktop development with C++** workload (installs CMake and Ninja)
-- Git and network access on the first build (CMake fetches the Catch2 test framework from GitHub)
+- Git and network access on the first build (CMake fetches the Catch2 test framework from GitHub, and the vcpkg bundled with Visual Studio downloads and builds OpenSSL as listed in the repository root `vcpkg.json`, which takes a few minutes). The developer shell the build script enters sets the vcpkg location (`VCPKG_ROOT`)
 - PowerShell 7 (`pwsh`) for the GUI packaging script
 - Administrator rights to run the client, because creating the Wintun adapter and route needs them ([`windows-prereq.md`](docs/eng/windows-prereq.md) chapter 1)
 - Linux console client: see [`linux-prereq.md`](docs/eng/linux-prereq.md)
@@ -114,12 +114,13 @@ To build the GUI distribution folder (needs CMake 3.24 or later for `--fresh`, a
 
 ```powershell
 $Server = 'your-control-server.example.com'   # name or IPv4
+$Pin    = 'sha256//<base64>'                   # server public key pin
 $QtDir  = 'C:\Qt\6.12.0\msvc2022_64'          # your Qt MSVC 64-bit kit
-pwsh -ExecutionPolicy Bypass -File scripts/package-gui.ps1 -Server $Server -QtDir $QtDir
+pwsh -ExecutionPolicy Bypass -File scripts/package-gui.ps1 -Server $Server -ServerPin $Pin -QtDir $QtDir
 # optional: add -Telemetry 'your-telemetry-host.example.com' to turn telemetry on
 ```
 
-The control server address is not stored in the repo; whoever builds the distribution passes it with `-Server`. `-Telemetry` sets the GUI's telemetry address. Without it the packaged GUI sends no telemetry. The console client can also take `--telemetry` at startup.
+The control server address and the server public key pin are not stored in the repo; whoever builds the distribution passes them with `-Server` and `-ServerPin` (format in [`control_plane.md`](docs/eng/control_plane.md) 3.6 TLS). `-Telemetry` sets the GUI's telemetry address. Without it the packaged GUI sends no telemetry. The console client can also take `--telemetry` at startup.
 
 ### Test
 

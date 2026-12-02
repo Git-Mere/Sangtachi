@@ -58,7 +58,7 @@ ExchangeTimeouts short_timeouts() {
 }
 
 std::unique_ptr<Uploader> start(std::uint16_t port, const ShutdownEvent& shutdown, Counters& counters) {
-    auto uploader = Uploader::start("127.0.0.1", port, shutdown.get(), counters, short_timeouts());
+    auto uploader = Uploader::start("127.0.0.1", port, sangtachi_test::test_pin(), shutdown.get(), counters, short_timeouts());
     REQUIRE(uploader != nullptr);
     return uploader;
 }

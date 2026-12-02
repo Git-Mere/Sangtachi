@@ -328,6 +328,8 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 | `SANGTACHI_TM_CP_TABLE` | 방 대조로 읽는 제어 평면 테이블 이름 | 없음. 필수 |
 | `AWS_REGION` | 리전 | 없음. 필수 |
 | `SANGTACHI_TM_ENDPOINT` | DynamoDB 엔드포인트 URL 덮어쓰기. 로컬 시험용 | 없음 |
+| `SANGTACHI_TM_TLS_CERT` | 서버 인증서 PEM 파일 경로. 제어 서버와 같은 인증서다([`control_plane.md`](control_plane.md) 3.6 TLS) | 없음. 필수 |
+| `SANGTACHI_TM_TLS_KEY` | 서버 개인 키 PEM 파일 경로. 제어 서버와 같은 키다 | 없음. 필수 |
 
 - 배포는 systemd 서비스 `sangtachi-tm.service` 하나다. 시스템 사용자와 설정 파일도 제어 서버와 따로다. 배포 도구는
   [`tools/cp-deploy`](../../tools/cp-deploy/README.md) 를 넓혀 대상을 고르게 한다

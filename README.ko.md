@@ -91,7 +91,7 @@ flowchart LR
 
 - Windows 10 / 11 x64
 - Visual Studio 2022 이상, **C++ 데스크톱 개발 워크로드**. CMake와 Ninja가 같이 설치됩니다
-- 첫 빌드에는 Git 과 네트워크가 필요합니다. CMake 가 GitHub 에서 Catch2 시험 프레임워크를 내려받습니다
+- 첫 빌드에는 Git 과 네트워크가 필요합니다. CMake 가 GitHub 에서 Catch2 시험 프레임워크를 내려받고, Visual Studio 에 들어 있는 vcpkg 가 저장소 루트의 `vcpkg.json` 대로 OpenSSL 을 받아 빌드합니다(몇 분 걸립니다). 빌드 스크립트가 들어가는 개발 셸이 vcpkg 위치(`VCPKG_ROOT`)를 정합니다
 - GUI 패키징 스크립트에는 PowerShell 7(`pwsh`)이 필요합니다
 - 클라이언트 실행에는 관리자 권한이 필요합니다. Wintun 어댑터와 경로를 만들기 때문입니다 ([`windows-prereq.md`](docs/kor/windows-prereq.md) 1절)
 - Linux 콘솔 클라이언트는 [`linux-prereq.md`](docs/kor/linux-prereq.md)를 봅니다
@@ -117,12 +117,13 @@ GUI 배포 폴더 만들기 (`--fresh` 때문에 CMake 3.24 이상, Qt 공식 �
 
 ```powershell
 $Server = 'your-control-server.example.com'   # 이름 또는 IPv4
+$Pin    = 'sha256//<base64>'                   # 서버 공개키 고정값
 $QtDir  = 'C:\Qt\6.12.0\msvc2022_64'          # 설치한 Qt MSVC 64비트 키트
-pwsh -ExecutionPolicy Bypass -File scripts/package-gui.ps1 -Server $Server -QtDir $QtDir
+pwsh -ExecutionPolicy Bypass -File scripts/package-gui.ps1 -Server $Server -ServerPin $Pin -QtDir $QtDir
 # 선택: 텔레메트리를 켜려면 -Telemetry 'your-telemetry-host.example.com' 을 더합니다
 ```
 
-제어 서버 주소는 레포에 두지 않고 배포 빌드를 만드는 사람이 `-Server`로 줍니다. `-Telemetry`는 GUI의 텔레메트리 주소를 정합니다. 주지 않으면 배포 GUI는 텔레메트리를 보내지 않습니다. 콘솔 클라이언트는 기동할 때 `--telemetry`로도 줄 수 있습니다.
+제어 서버 주소와 서버 공개키 고정값은 레포에 두지 않고 배포 빌드를 만드는 사람이 `-Server`, `-ServerPin`으로 줍니다(형식은 [`control_plane.md`](docs/kor/control_plane.md) 3.6 TLS). `-Telemetry`는 GUI의 텔레메트리 주소를 정합니다. 주지 않으면 배포 GUI는 텔레메트리를 보내지 않습니다. 콘솔 클라이언트는 기동할 때 `--telemetry`로도 줄 수 있습니다.
 
 ### 시험
 

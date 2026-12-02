@@ -754,7 +754,7 @@ int run_process_body(sangtachi::Args args, sangtachi::ClientUi& ui,
         // `[telemetry]` 를 띄운다 (concurrency.md 6장 텔레메트리 격리). 서비스 주소는 레코드마다 그 스레드가 해석한다.
         if (args.telemetry) {
             uploader = sangtachi::telemetry::Uploader::start(args.telemetry->host, args.telemetry->port,
-                                                            shutdown_event.get(), counters);
+                                                            *args.server_pin, shutdown_event.get(), counters);
             if (!uploader) {
                 emit_op_error("TelemetryUploader.start", 0);
                 return kStartupFailure;
@@ -768,7 +768,7 @@ int run_process_body(sangtachi::Args args, sangtachi::ClientUi& ui,
         // **해석 실패는 기동 실패다. 재시도하지 않는다.** FR-13 의 실패 코드가 아니다.
         // ERROR 한 줄과 0 이 아닌 종료 코드로 끝난다 (control_plane.md 8.2).
         const auto& server = *args.server;
-        control = sangtachi::control::ControlChannel::start(server.host, server.port,
+        control = sangtachi::control::ControlChannel::start(server.host, server.port, *args.server_pin,
                                                             shutdown_event.get(), counters);
         if (!control) {
             emit_op_error("ControlChannel.start", 0);

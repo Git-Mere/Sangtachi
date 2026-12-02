@@ -20,9 +20,17 @@ using sangtachi::Role;
 
 namespace {
 
+// 시험의 고정값 기본값. 고정값과 상관없는 시험이 --server-pin 없이 돌게 한다. 고정값 자체는 아래 표가 본다.
+constexpr std::string_view kTestPin = "sha256//AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+ParseResult parse(std::span<const std::string_view> argv, std::string_view server = {},
+                  std::string_view telemetry = {}) {
+    return parse_args(argv, server, telemetry, kTestPin);
+}
+
 ParseResult run(std::initializer_list<std::string_view> argv) {
     const std::vector<std::string_view> v(argv);
-    return parse_args(std::span<const std::string_view>(v));
+    return parse(std::span<const std::string_view>(v));
 }
 
 struct RejectCase {
@@ -147,7 +155,7 @@ TEST_CASE("args: reject case table", "[args]") {
 
     for (const auto& c : cases) {
         INFO("why=" << c.why << " first=[" << (c.argv.empty() ? "" : c.argv[0]) << "]");
-        const auto r = parse_args(std::span<const std::string_view>(c.argv));
+        const auto r = parse(std::span<const std::string_view>(c.argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == c.error);
     }
@@ -168,6 +176,8 @@ TEST_CASE("args: error tokens are stable", "[args]") {
     REQUIRE(sangtachi::to_token(ArgError::MissingRoom) == "missing_room");
     REQUIRE(sangtachi::to_token(ArgError::RoomWithoutRole) == "room_without_role");
     REQUIRE(sangtachi::to_token(ArgError::BadName) == "bad_name");
+    REQUIRE(sangtachi::to_token(ArgError::BadPin) == "bad_pin");
+    REQUIRE(sangtachi::to_token(ArgError::MissingPin) == "missing_pin");
 }
 
 TEST_CASE("args: required inputs from Phase 3 case table", "[args]") {
@@ -184,7 +194,7 @@ TEST_CASE("args: required inputs from Phase 3 case table", "[args]") {
     };
     for (const auto& c : cases) {
         INFO("why=" << c.why);
-        const auto r = parse_args(std::span<const std::string_view>(c.argv));
+        const auto r = parse(std::span<const std::string_view>(c.argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == c.error);
     }
@@ -214,11 +224,11 @@ TEST_CASE("args: host length boundaries", "[args]") {
 
     {
         const std::vector<std::string_view> argv{"--server", label63, "--name", "Alice"};
-        REQUIRE(parse_args(std::span<const std::string_view>(argv)).ok());
+        REQUIRE(parse(std::span<const std::string_view>(argv)).ok());
     }
     {
         const std::vector<std::string_view> argv{"--server", label64};
-        const auto r = parse_args(std::span<const std::string_view>(argv));
+        const auto r = parse(std::span<const std::string_view>(argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == ArgError::BadHost);
     }
@@ -229,11 +239,11 @@ TEST_CASE("args: host length boundaries", "[args]") {
     const std::string host254 = host253 + "b";
     {
         const std::vector<std::string_view> argv{"--server", host253, "--name", "Alice"};
-        REQUIRE(parse_args(std::span<const std::string_view>(argv)).ok());
+        REQUIRE(parse(std::span<const std::string_view>(argv)).ok());
     }
     {
         const std::vector<std::string_view> argv{"--server", host254};
-        const auto r = parse_args(std::span<const std::string_view>(argv));
+        const auto r = parse(std::span<const std::string_view>(argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == ArgError::BadHost);
     }
@@ -270,7 +280,7 @@ TEST_CASE("args: name accept table", "[args]") {
     for (const auto name : names) {
         INFO("name=[" << name << "]");
         const std::vector<std::string_view> argv{"--server", "a.example", "--name", name};
-        const auto r = parse_args(std::span<const std::string_view>(argv));
+        const auto r = parse(std::span<const std::string_view>(argv));
         REQUIRE(r.ok());
         REQUIRE(*r.args->name == name);
     }
@@ -300,7 +310,7 @@ TEST_CASE("args: name reject table", "[args]") {
     for (const auto& c : cases) {
         INFO("why=" << c.why);
         const std::vector<std::string_view> argv{"--server", "a.example", "--name", c.name};
-        const auto r = parse_args(std::span<const std::string_view>(argv));
+        const auto r = parse(std::span<const std::string_view>(argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == ArgError::BadName);
         REQUIRE(r.offending == c.name);
@@ -313,7 +323,7 @@ TEST_CASE("args: name is optional", "[args]") {
     for (const auto& argv : {std::vector<std::string_view>{"--server", "a.example"},
                              std::vector<std::string_view>{"host", "--server", "a.example"},
                              std::vector<std::string_view>{"player", "--server", "a.example", "--room", "ABCDEF"}}) {
-        const auto r = parse_args(std::span<const std::string_view>(argv));
+        const auto r = parse(std::span<const std::string_view>(argv));
         REQUIRE(r.ok());
         REQUIRE_FALSE(r.args->name.has_value());
     }
@@ -327,7 +337,7 @@ TEST_CASE("args: name is optional", "[args]") {
     };
     for (const auto& c : cases) {
         INFO("why=" << c.why);
-        const auto r = parse_args(std::span<const std::string_view>(c.argv));
+        const auto r = parse(std::span<const std::string_view>(c.argv));
         REQUIRE_FALSE(r.ok());
         REQUIRE(r.error == c.error);
     }
@@ -336,7 +346,7 @@ TEST_CASE("args: name is optional", "[args]") {
 TEST_CASE("args: the compiled-in server stands in for --server", "[args]") {
     // architecture.md 3.5. 빌드에 넣은 주소는 --server 가 없을 때만 쓰고 --server 와 같은 형식 검사를 한다.
     const auto with_default = [](std::vector<std::string_view> argv, std::string_view server) {
-        return parse_args(std::span<const std::string_view>(argv), server);
+        return parse(std::span<const std::string_view>(argv), server);
     };
 
     const auto plain = with_default({}, "203.0.113.7");
@@ -371,7 +381,7 @@ TEST_CASE("args: telemetry address table", "[args]") {
     // architecture.md 3.5: 형식과 검사는 --server 와 같고 포트를 생략하면 8001 이다. 이 인자도 빌드 기본값도 없으면 끈다.
     const auto with = [](std::vector<std::string_view> argv, std::string_view def = {}) {
         argv.insert(argv.begin(), {"--server", "a.example", "--name", "Alice"});
-        return parse_args(std::span<const std::string_view>(argv), {}, def);
+        return parse(std::span<const std::string_view>(argv), {}, def);
     };
     struct Accept {
         std::vector<std::string_view> argv;
@@ -460,7 +470,7 @@ TEST_CASE("args: the default name is user_ and eight lowercase letters or digits
     });
     REQUIRE(real.has_value());
     const std::vector<std::string_view> argv{"--server", "a.example", "--name", *real};
-    REQUIRE(parse_args(std::span<const std::string_view>(argv)).ok());
+    REQUIRE(parse(std::span<const std::string_view>(argv)).ok());
     REQUIRE(real->size() == 13);
 
     // 난수원이 실패하면 값이 없다. 예측 가능한 값으로 대신하지 않는다.
@@ -500,4 +510,67 @@ TEST_CASE("args: --no-adapter is a switch without a value", "[args]") {
     // 뒤의 낱말은 값이 아니라 위치 인자다
     const auto valued = run({"--no-adapter", "yes", "--server", "a.example", "--name", "Alice"});
     REQUIRE(valued.error == ArgError::BadRole);
+}
+
+TEST_CASE("args: server pin table", "[args]") {
+    // architecture.md 3.5: 빌드에 넣은 기본값이 없으면 필수다. 형식은 control_plane.md 3.6 이고 판정은
+    // control::tls::parse_pin 이다 (그 케이스 표는 control/tls_test.cpp). 여기는 인자가 그 판정을 거치는지와 순서를 본다.
+    const std::string zeros = "sha256//" + std::string(43, 'A') + "=";
+    const std::string ones = "sha256//" + std::string(42, '/') + "8=";
+    const auto with = [](std::vector<std::string_view> argv, std::string_view def) {
+        argv.insert(argv.begin(), {"--server", "a.example", "--name", "Alice"});
+        return parse_args(std::span<const std::string_view>(argv), {}, {}, def);
+    };
+    sangtachi::control::tls::Pin zero_pin{};
+    sangtachi::control::tls::Pin one_pin{};
+    one_pin.fill(0xFF);
+
+    struct Accept {
+        std::vector<std::string_view> argv;
+        std::string_view def;
+        sangtachi::control::tls::Pin value;
+        std::string_view why;
+    };
+    const Accept accepts[] = {
+        {{"--server-pin", zeros}, "", zero_pin, "argument without a default"},
+        {{}, ones, one_pin, "compiled-in default"},
+        {{"--server-pin", zeros}, ones, zero_pin, "argument wins"},
+        {{"--server-pin", zeros}, "bad", zero_pin, "an overridden default is not looked at"},
+        {{"--server-pin", ones, "--server-pin", zeros}, "", zero_pin, "last value wins"},
+    };
+    for (const auto& c : accepts) {
+        INFO("why=" << c.why);
+        const auto r = with(c.argv, c.def);
+        REQUIRE(r.ok());
+        REQUIRE(r.args->server_pin == c.value);
+    }
+
+    struct Reject {
+        std::vector<std::string_view> argv;
+        std::string_view def;
+        ArgError error;
+        std::string_view offending;
+        std::string_view why;
+    };
+    const std::string bad = "sha256//" + std::string(43, 'A');
+    const std::string glued = "--server-pin=" + zeros;
+    const Reject rejects[] = {
+        {{}, "", ArgError::MissingPin, "--server-pin", "neither an argument nor a default"},
+        {{"--server-pin", bad}, "", ArgError::BadPin, bad, "bad argument"},
+        {{}, bad, ArgError::BadPin, bad, "a bad compiled-in default fails startup"},
+        {{"--server-pin"}, "", ArgError::MissingValue, "--server-pin", "no value"},
+        {{glued}, "", ArgError::UnknownOption, glued, "only the spaced form"},
+        {{"--server-pin", bad, "--server-pin", zeros}, "", ArgError::BadPin, bad, "every given value is checked"},
+    };
+    for (const auto& c : rejects) {
+        INFO("why=" << c.why);
+        const auto r = with(c.argv, c.def);
+        REQUIRE_FALSE(r.ok());
+        CHECK(r.error == c.error);
+        CHECK(r.offending == c.offending);
+    }
+
+    // 제어 서버 주소가 먼저다. 둘 다 없으면 서버를 말한다.
+    const std::vector<std::string_view> none;
+    REQUIRE(parse_args(std::span<const std::string_view>(none)).error == ArgError::MissingServer);
 }

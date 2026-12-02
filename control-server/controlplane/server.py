@@ -1,9 +1,7 @@
 """HTTP 부분집합 파싱, 응답 직렬화, 속도 제한 표, 요청 처리 한 바퀴.
 
-출처는 control_plane.md 3.3 HTTP 부분집합, 3.4 서버 쪽 시간 제한, 6.4 속도 제한, 7.2 요청 처리
-한 바퀴다. 케이스 표는 tests/test_http.py 와 tests/test_rate_limit.py 에 있다.
-
-수락 루프와 MAX_INFLIGHT 는 아직 여기 없다. 이 파일은 연결 하나에서 응답 바이트를 만들기까지다.
+출처는 control_plane.md 3.3 HTTP 부분집합, 3.4 서버 쪽 시간 제한, 3.6 TLS, 6.4 속도 제한, 7.2 요청 처리
+한 바퀴다. 케이스 표는 tests/test_http.py, tests/test_rate_limit.py, tests/test_server.py 에 있다.
 """
 
 from __future__ import annotations
@@ -11,19 +9,19 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import ssl
 import time
 from collections import Counter
 from contextlib import AbstractAsyncContextManager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Callable, Mapping
+from typing import Awaitable, Callable, Mapping
 
 from .constants import (
     MAX_BODY_BYTES,
     MAX_HEADER_BYTES,
     MAX_INFLIGHT,
-    MAX_REJECTING,
     LINGER_MAX_BYTES,
     LINGER_S,
     MAX_RATE_ENTRIES,
@@ -31,6 +29,7 @@ from .constants import (
     RATE_LIMIT_BUCKET,
     RATE_LIMIT_REFILL_PER_MIN,
     SERVER_READ_TIMEOUT_S,
+    TLS_SHUTDOWN_TIMEOUT_S,
 )
 from .clock import FALLBACK_COUNTER
 from .errors import OpError
@@ -61,6 +60,10 @@ _HEAD_END = b"\r\n\r\n"
 
 class Closed(Exception):
     """상대가 요청을 다 보내기 전에 연결을 닫았다. 응답하지 않는다."""
+
+
+class TLSFailed(Exception):
+    """TLS 핸드셰이크가 실패했다. 응답하지 않고 tls_error 를 올린다 (3.4)."""
 
 
 def _bad(message: str) -> OpError:
@@ -304,19 +307,32 @@ async def handle_request(
     read_timeout_s: float = SERVER_READ_TIMEOUT_S,
     seen: dict | None = None,
     paths: Mapping[bytes, str] = _PATHS,
+    handshake: Callable[[], Awaitable[None]] | None = None,
 ) -> bytes | None:
     """연결 하나의 요청을 읽고 응답 바이트를 돌려준다. None 은 응답 없이 닫는다는 뜻이다.
 
     dispatch 는 연산 필드 dict 를 돌려주거나 OpError 를 던진다. 블로킹이므로 스레드로 보낸다.
     seen 을 주면 파싱이 끝난 요청의 연산 이름을 seen["op"] 에 적는다 (7.5 http.request 의 op).
+    handshake 는 TLS 를 시작한다(Server.start_tls). 요청 읽기와 같은 read_timeout_s 마감 안에서 돈다 (3.4).
     """
+    async def read() -> Request:
+        if handshake is not None:
+            await handshake()
+        try:
+            return await read_request(reader, paths)
+        except ConnectionError:
+            raise Closed from None  # 재설정. 다 받기 전에 상대가 닫은 것과 같다 (3.3 검사 순서 8)
+
     try:
         try:
-            req = await asyncio.wait_for(read_request(reader, paths), read_timeout_s)
+            req = await asyncio.wait_for(read(), read_timeout_s)
         except OpError as exc:
             return error_response(exc)
         except TimeoutError:
             counters["http_read_timeout"] += 1
+            return None
+        except TLSFailed:
+            counters["tls_error"] += 1
             return None
         except Closed:
             return None
@@ -341,10 +357,18 @@ async def handle_request(
 
 BIND_HOST = "0.0.0.0"  # control_plane.md 3.2 주소 표. IPv4 전체. 127.0.0.1 이면 밖에서 닿지 않는다 (windows-prereq.md 6절)
 COUNTER_PERIOD_S = 60  # 7.5 "60초마다"
-# 7.5 카운터 여섯. 이 순서로 찍는다. elapsed_wall_fallback 은 ops 쪽(7.4 시계)이 센다.
-COUNTER_NAMES = ("http_read_timeout", "internal_error", "rate_limited", "rate_table_full", FALLBACK_COUNTER,
-                 "unavailable")
+# 7.5 카운터 일곱. 이 순서로 찍는다. elapsed_wall_fallback 은 ops 쪽(7.4 시계)이 센다.
+COUNTER_NAMES = ("http_read_timeout", "tls_error", "internal_error", "rate_limited", "rate_table_full",
+                 FALLBACK_COUNTER, "unavailable")
 _STATUS_LINE = re.compile(rb"HTTP/1\.1 ([0-9]{3}) ")
+
+
+def tls_context(cert_path: str, key_path: str) -> ssl.SSLContext:
+    """3.6 TLS 의 서버 쪽. TLS 1.3 만 받는다. 클라이언트 인증서는 요구하지 않는다."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(cert_path, key_path)
+    return ctx
 
 
 def _status_and_error(out: bytes) -> tuple[int, str]:
@@ -363,12 +387,13 @@ class Server:
     clock 은 http.request 의 ms 를 재는 초 단위
     단조 시계다. 시간 값과 상한은 시험이 줄이려고 주입한다.
 
-    요청을 다 읽지 않은 채 답하는 경로(503, 그리고 3.3 파싱 실패)는 응답 뒤에 lingering close 를 한다
-    (RFC 9112 9.6). 쓰기 쪽을 먼저 닫고, 남은 입력을 linger_s 동안 LINGER_MAX_BYTES 까지 읽어 버린 뒤 닫는다.
-    읽지 않은 입력이 남은 채 닫으면 OS 가 RST 를 보내고, 상대는 이미 받은 응답을 읽기 전에 연결 오류를 받는다.
+    연결은 평문으로 받고, 처리 중 요청 자리를 잡은 뒤 ssl_context 로 TLS 를 시작한다 (3.6, 7.2). 자리가 없으면
+    핸드셰이크도 응답도 없이 끊는다(abort). 닫을 때의 TLS 종료는 shutdown_timeout_s 까지 기다리고 넘으면 끊는다.
+    자리는 연결이 닫힌 뒤에 내준다 (3.4).
 
-    503 으로 거절하는 연결은 inflight 밖이다. 그 수를 max_rejecting 으로 막는다. 거절 중인 연결이 그만큼이면
-    새 연결은 응답 없이 끊고(abort) unavailable 을 올린다.
+    요청을 다 읽지 않은 채 답하는 경로(3.3 파싱 실패)는 응답 뒤에 남은 입력을 linger_s 동안 LINGER_MAX_BYTES
+    까지 읽어 버린 뒤 닫는다. 읽지 않은 입력이 남은 채 닫으면 OS 가 RST 를 보내고, 상대는 이미 받은 응답을 읽기
+    전에 연결 오류를 받는다 (RFC 9112 9.6). TLS 위라 쓰기 쪽을 먼저 닫지는 않는다 (3.4).
 
     dispatch 는 이 Server 의 스레드 풀(max_inflight 개)에서 돈다. serve 가 그 풀을 이벤트 루프의 기본 실행기로
     건다. handle_request 의 asyncio.to_thread 가 그 풀로 간다.
@@ -381,11 +406,12 @@ class Server:
         self,
         dispatch: Dispatch,
         *,
+        ssl_context: ssl.SSLContext,
         service_counters: Callable[[], Mapping[str, int]] | None = None,
         read_timeout_s: float = SERVER_READ_TIMEOUT_S,
         write_timeout_s: float = SERVER_READ_TIMEOUT_S,  # 3.4 "응답 송신에도 같은 5초"
+        shutdown_timeout_s: float = TLS_SHUTDOWN_TIMEOUT_S,
         max_inflight: int = MAX_INFLIGHT,
-        max_rejecting: int = MAX_REJECTING,
         linger_s: float = LINGER_S,
         timeout: Callable[[float], AbstractAsyncContextManager] = asyncio.timeout,
         clock: Callable[[], float] = time.monotonic,
@@ -395,6 +421,7 @@ class Server:
         counter_names: tuple[str, ...] = COUNTER_NAMES,
     ) -> None:
         self.dispatch = dispatch
+        self.ssl_context = ssl_context
         self.paths = paths
         self._emit = emit
         self.log_src = log_src
@@ -404,14 +431,13 @@ class Server:
         self.service_counters = service_counters
         self.read_timeout_s = read_timeout_s
         self.write_timeout_s = write_timeout_s
+        self.shutdown_timeout_s = shutdown_timeout_s
         self.max_inflight = max_inflight
-        self.max_rejecting = max_rejecting
         self.pool = ThreadPoolExecutor(max_workers=max_inflight or 1, thread_name_prefix="cp-dispatch")
         self.linger_s = linger_s
         self._timeout = timeout  # 링거의 시간 제한 장치. 시험이 넘긴 값을 보려고 주입한다
         self._clock = clock
         self.inflight = 0
-        self.rejecting = 0
         self.listening = False  # 리슨이 성공했는가. 기동 실패와 그 뒤의 실패를 가른다 (__main__)
 
     # ------------------------------------------------------------ 카운터
@@ -435,37 +461,57 @@ class Server:
 
     # ------------------------------------------------------------ 연결 하나
 
+    async def start_tls(self, writer: asyncio.StreamWriter) -> None:
+        """수락한 평문 연결 위에서 TLS 를 시작한다 (3.6). 핸드셰이크 실패는 TLSFailed, 상대가 닫으면 Closed.
+
+        시간 제한은 부르는 쪽이 요청 읽기와 함께 건다 (3.4). 닫을 때의 TLS 종료 상한을 여기서 건다.
+        """
+        try:
+            await writer.start_tls(self.ssl_context, ssl_shutdown_timeout=self.shutdown_timeout_s)
+        except ssl.SSLError:
+            raise TLSFailed from None
+        except ConnectionError:
+            raise Closed from None
+
     async def on_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         start = self._clock()
         peer = writer.get_extra_info("peername")
         src = peer[0] if isinstance(peer, tuple) and peer else "-"
+        if self.inflight >= self.max_inflight:
+            # 수락 직후, 핸드셰이크 전이다. 요청을 읽지 않고 저장소를 건드리지 않는다 (7.2).
+            self.counters["unavailable"] += 1
+            writer.transport.abort()
+            return
+        self.inflight += 1
         try:
-            if self.inflight >= self.max_inflight:
-                # 수락 직후, 파싱 전이다. 요청을 읽지 않고 저장소를 건드리지 않는다 (7.2).
-                self.counters["unavailable"] += 1
-                if self.rejecting >= self.max_rejecting:
-                    writer.transport.abort()  # 거절할 자리도 없다. 응답 없이 끊는다
-                    return
-                self.rejecting += 1
-                try:
-                    if await self._answer(writer, error_response(OpError("unavailable")), "-", src, start):
-                        await self._linger(reader, writer)
-                finally:
-                    self.rejecting -= 1
-                return
-            self.inflight += 1
-            try:
-                seen: dict = {}
-                out = await handle_request(reader, src, rate=self.rate, dispatch=self.dispatch,
-                                           counters=self.counters, read_timeout_s=self.read_timeout_s, seen=seen,
-                                           paths=self.paths)
-                if out is not None and await self._answer(writer, out, seen.get("op", "-"), src, start):
-                    if "op" not in seen:  # 파싱이 끝나지 않았다. 요청 바이트가 남아 있을 수 있다
-                        await self._linger(reader, writer)
-            finally:
-                self.inflight -= 1
+            seen: dict = {}
+            out = await handle_request(reader, src, rate=self.rate, dispatch=self.dispatch, counters=self.counters,
+                                       read_timeout_s=self.read_timeout_s, seen=seen, paths=self.paths,
+                                       handshake=lambda: self.start_tls(writer))
+            if out is not None and await self._answer(writer, out, seen.get("op", "-"), src, start):
+                if "op" not in seen:  # 파싱이 끝나지 않았다. 요청 바이트가 남아 있을 수 있다
+                    await self._linger(reader)
         finally:
-            writer.close()
+            try:
+                await self._close(writer)
+            finally:
+                self.inflight -= 1  # 종료로 취소되어 닫기를 다 기다리지 못해도 자리를 내준다
+
+    async def _close(self, writer: asyncio.StreamWriter) -> None:
+        """연결을 닫고 닫힐 때까지 기다린다. TLS 종료는 start_tls 에 건 shutdown_timeout_s 가 끊는다 (3.4).
+
+        TLS 가 서지 않았으면(핸드셰이크 실패, 시간 초과) 보낸 것이 없으므로 끊는다. 핸드셰이크가 도중에 취소된
+        연결은 close 뒤의 wait_closed 가 끝나지 않는다(asyncio 가 그 연결의 끝을 스트림에 알리지 않는다).
+        wait_closed 는 연결이 끊긴 원인 예외(재설정)를 다시 던진다. 그 원인은 이미 처리했다.
+        """
+        if writer.get_extra_info("ssl_object") is None:
+            writer.transport.abort()
+            return
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
 
     async def _answer(self, writer: asyncio.StreamWriter, out: bytes, op: str, src: str, start: float) -> bool:
         """응답을 보내고 http.request 한 줄을 남긴다. 송신에 write_timeout_s 를 건다 (3.4).
@@ -489,11 +535,10 @@ class Server:
         self._emit("INFO", "http.request", **fields)
         return sent
 
-    async def _linger(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _linger(self, reader: asyncio.StreamReader) -> None:
         """lingering close. 상대가 닫거나, linger_s 가 지나거나, LINGER_MAX_BYTES 를 읽으면 끝난다."""
         left = LINGER_MAX_BYTES
         try:
-            writer.write_eof()
             async with self._timeout(self.linger_s):
                 while left > 0:
                     chunk = await reader.read(left)

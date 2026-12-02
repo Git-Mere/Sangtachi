@@ -17,15 +17,16 @@
 
 namespace sangtachi::telemetry {
 
-Uploader::Uploader(std::string host, std::uint16_t port, std::string host_header, Counters& counters,
-                   const control::ExchangeTimeouts& timeouts)
+Uploader::Uploader(std::string host, std::uint16_t port, const control::tls::Pin& pin, std::string host_header,
+                   Counters& counters, const control::ExchangeTimeouts& timeouts)
     : host_(std::move(host)),
       port_(port),
+      pin_(pin),
       host_header_(std::move(host_header)),
       counters_(counters),
       timeouts_(timeouts) {}
 
-std::unique_ptr<Uploader> Uploader::start(std::string host, std::uint16_t port,
+std::unique_ptr<Uploader> Uploader::start(std::string host, std::uint16_t port, const control::tls::Pin& pin,
                                           platform::WaitHandle shutdown_event, Counters& counters,
                                           const control::ExchangeTimeouts& timeouts) {
     auto host_header = control::http::host_header(host, port);
@@ -33,7 +34,7 @@ std::unique_ptr<Uploader> Uploader::start(std::string host, std::uint16_t port,
         return nullptr;
     }
     std::unique_ptr<Uploader> uploader(
-        new Uploader(std::move(host), port, std::move(*host_header), counters, timeouts));
+        new Uploader(std::move(host), port, pin, std::move(*host_header), counters, timeouts));
     uploader->shutdown_event_ = platform::duplicate_event(shutdown_event);
     uploader->cleanup_event_ = platform::create_event(platform::ResetMode::Manual);
     uploader->done_event_ = platform::create_event(platform::ResetMode::Manual);
@@ -134,7 +135,7 @@ void Uploader::upload(const QueuedRecord& record) {
                !request) {
         reason = "bad_request";
     } else {
-        const control::ExchangeResult result = control::exchange(*server, *request, nullptr, timeouts_);
+        const control::ExchangeResult result = control::exchange(*server, pin_, *request, nullptr, timeouts_);
         if (!result.complete()) {
             reason = control::to_token(result.status);
         } else {

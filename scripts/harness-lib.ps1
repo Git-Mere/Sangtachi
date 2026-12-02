@@ -178,6 +178,8 @@ $script:nameSeq = 0
 # (architecture.md 7장 어댑터 수명). 아니면 --no-adapter 를 붙인다.
 function Start-Client([string]$name, [string[]]$clientArgs = @(), [string]$exePath = $script:exe, [switch]$Adapter) {
     if ($clientArgs -notcontains '--server') { $clientArgs = @('--server', "127.0.0.1:$script:cpPort") + $clientArgs }
+    # 하네스 서버의 시험 인증서 고정값 (control_plane.md 3.6). 시험 빌드는 고정값을 넣지 않는다 (architecture.md 3.5).
+    if ($clientArgs -notcontains '--server-pin') { $clientArgs = @('--server-pin', $script:serverPin) + $clientArgs }
     if ($clientArgs -notcontains '--name') {
         $script:nameSeq++
         $clientArgs = @('--name', "c$($script:nameSeq)") + $clientArgs
@@ -262,6 +264,7 @@ function Start-Harness([string]$Ddb) {
     $script:cpPort = [int]$ready.Groups[1].Value
     $script:adminPort = [int]$ready.Groups[2].Value
     $script:stunPorts = @([int]$ready.Groups[3].Value, [int]$ready.Groups[4].Value)
+    $script:serverPin = (Get-Content -Raw (Join-Path $script:repoRoot 'control-server\tests\tls\pin.txt')).Trim()
     # 응답기는 출발지 포트와 이 주소를 매핑으로 적는다. 루프백이면 서버의 후보 위생이 거부한다 (cp_harness.py).
     $script:mappedIp = $ready.Groups[5].Value
     Write-Host ("harness: control plane 127.0.0.1:{0}, STUN 127.0.0.1:{1},{2}" -f $script:cpPort, $script:stunPorts[0], $script:stunPorts[1])

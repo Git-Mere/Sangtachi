@@ -20,6 +20,7 @@ from controlplane.__main__ import (
     _REGION,
     ConfigError,
     check_endpoint,
+    load_tls_paths,
     error_name,
     run,
 )
@@ -32,6 +33,8 @@ class Config:
     cp_table: str
     region: str
     endpoint: str | None
+    tls_cert: str
+    tls_key: str
 
 
 def load_config(environ: Mapping[str, str]) -> Config:
@@ -56,7 +59,8 @@ def load_config(environ: Mapping[str, str]) -> Config:
     endpoint = environ.get("SANGTACHI_TM_ENDPOINT") or None
     if endpoint is not None:
         check_endpoint(endpoint, "SANGTACHI_TM_ENDPOINT")
-    return Config(port, table, cp_table, region, endpoint)
+    tls_cert, tls_key = load_tls_paths(environ, "SANGTACHI_TM")
+    return Config(port, table, cp_table, region, endpoint, tls_cert, tls_key)
 
 
 CLIENTS_FAILED = "AWS 클라이언트를 만들지 못했다. AWS_REGION, SANGTACHI_TM_ENDPOINT 를 확인한다"
@@ -103,6 +107,8 @@ def main(environ: Mapping[str, str] | None = None) -> int:
     try:
         from .ingest import Ingest
         from .metrics import Metrics
+        from controlplane.server import tls_context
+
         from .server import build_server
 
         env = os.environ if environ is None else environ
@@ -110,7 +116,8 @@ def main(environ: Mapping[str, str] | None = None) -> int:
         dynamodb, cloudwatch = build_clients(config)
         metrics = Metrics(cloudwatch)
         ingest = Ingest(dynamodb, config.table, config.cp_table, metrics)
-        server = build_server(ingest.dispatch, metrics.counters)
+        server = build_server(ingest.dispatch, metrics.counters,
+                              ssl_context=tls_context(config.tls_cert, config.tls_key))
         asyncio.run(serve(server, metrics, config.port))
     except ConfigError as exc:
         print(f"telemetry: 설정 오류: {exc} (architecture.md 3.4)", file=sys.stderr)

@@ -4,7 +4,9 @@
 # Qt 설치 위치도 기계마다 달라 -QtDir 로 받는다. MSVC 64비트 키트의 루트다(bin\windeployqt.exe 가 있는 곳의 부모).
 # 이 스크립트가 출력하는 문자열은 ASCII 로만 적는다. 주석은 한국어로 적어도 된다.
 #
-#   pwsh -File scripts/package-gui.ps1 -Server <이름 또는 IPv4> -QtDir C:\Qt\6.12.0\msvc2022_64 [-Telemetry <이름 또는 IPv4>]
+#   pwsh -File scripts/package-gui.ps1 -Server <이름 또는 IPv4> -ServerPin sha256//<base64> -QtDir C:\Qt\6.12.0\msvc2022_64 [-Telemetry <이름 또는 IPv4>]
+#
+# -ServerPin 은 서버 공개키 고정값이다(architecture.md 3.5, control_plane.md 3.6). GUI 는 인자를 받지 않아 빌드에 넣는다.
 #
 # -Telemetry 는 텔레메트리 서비스 주소의 기본값이다(architecture.md 3.5). 주지 않으면 텔레메트리가 꺼진 빌드다.
 #
@@ -14,6 +16,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Server,
+    [Parameter(Mandatory = $true)]
+    [string]$ServerPin,
     [Parameter(Mandatory = $true)]
     [string]$QtDir,
     [string]$Telemetry = ''
@@ -47,12 +51,21 @@ $configure = @(
     '-DSANGTACHI_REQUIRE_ADMIN=ON',
     "-DSANGTACHI_DEFAULT_SERVER=$Server",
     "-DSANGTACHI_DEFAULT_TELEMETRY=$Telemetry",
+    "-DSANGTACHI_SERVER_PIN=$ServerPin",
     "-DCMAKE_PREFIX_PATH=$QtDir"
 )
 & cmake @configure
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 & cmake --build $buildDir --target sangtachi_gui
 if ($LASTEXITCODE -ne 0) { throw "cmake build failed ($LASTEXITCODE)" }
+
+# 빌드에 들어간 OpenSSL 의 라이선스와 판. vcpkg 가 빌드 폴더 아래에 둔다 (ADR 0050 결정 12).
+$opensslShare = Join-Path $buildDir 'vcpkg_installed\x64-windows-static-md\share\openssl'
+$opensslLicense = Join-Path $opensslShare 'copyright'
+if (-not (Test-Path -LiteralPath $opensslLicense -PathType Leaf)) { throw "OpenSSL license not found: $opensslLicense" }
+$opensslVersion = (Get-Content -Raw -LiteralPath (Join-Path $opensslShare 'vcpkg.spdx.json') | ConvertFrom-Json).packages |
+    Where-Object { $_.name -eq 'openssl' } | Select-Object -First 1 -ExpandProperty versionInfo
+if (-not $opensslVersion) { throw "OpenSSL version not found in $opensslShare\vcpkg.spdx.json" }
 
 # 지난 산출물을 지운다. 이 스크립트가 만든 폴더라는 증거(sangtachi_gui.exe)가 있을 때만 지운다.
 if (Test-Path -LiteralPath $outDir) {
@@ -129,13 +142,20 @@ Copy-Item -LiteralPath $qtLicense -Destination (Join-Path $outDir 'LICENSE-Qt.tx
     'You may replace these Qt DLLs with your own build of the same Qt version.',
     'The Microsoft Visual C++ runtime DLLs in this folder are redistributed under the Visual Studio license terms.',
     '',
+    # OpenSSL 은 실행 파일에 정적으로 링크한다. 따로 넣는 파일이 없어 고지와 라이선스 전문을 이 파일에 둔다 (windows-prereq.md 4절).
+    "This program includes OpenSSL $opensslVersion (https://www.openssl.org/), statically linked,",
+    'licensed under the Apache License 2.0. The license text is at the end of this file.',
+    '',
     # 수집 항목 안내 (README.md 텔레메트리 절, architecture.md 6.3).
     'Telemetry: if this build has a telemetry service address built in, it sends connection quality records:',
     'connection result and setup time, three NAT observations (true, false, or empty), RTT, jitter, packet loss,',
     'byte counts, session duration, room code, peer id, role, OS, UI kind (GUI or console), build type,',
     'a random value made at each start, and attempt and sequence numbers. It does not send IP addresses, ports,',
-    'connection candidates, display names, network information, or device identifiers.'
-) | Set-Content -LiteralPath (Join-Path $outDir 'NOTICE.txt') -Encoding ascii
+    'connection candidates, display names, network information, or device identifiers.',
+    '',
+    '---- OpenSSL license ----',
+    ''
+) + (Get-Content -LiteralPath $opensslLicense) | Set-Content -LiteralPath (Join-Path $outDir 'NOTICE.txt') -Encoding ascii
 
 $files = Get-ChildItem -LiteralPath $outDir -Recurse -File
 foreach ($f in $files) { '{0,12:N0}  {1}' -f $f.Length, $f.FullName.Substring($outDir.Length + 1) }

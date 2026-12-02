@@ -422,7 +422,7 @@ adapter gave `1`. The original errors were all `Category=ObjectNotFound`, and th
 `scripts/adapter-check.ps1`. The Qt subsection was decided from the module list of a GUI process started from the
 distribution.
 
-Three runtimes ship with the distribution: Wintun, which opens the virtual adapter, Qt, which draws the GUI, and the VC++ runtime, which Qt and the executable use. OpenSSL is linked statically into the executable, so no extra file ships; only its notice is added to `NOTICE.txt` ([`architecture.md`](architecture.md) chapter 11 External Dependencies).
+Three runtimes ship with the distribution: Wintun, which opens the virtual adapter, Qt, which draws the GUI, and the VC++ runtime, which Qt and the executable use. OpenSSL is linked statically into the executable, so no extra file ships; its notice and the full Apache License 2.0 text are added to `NOTICE.txt` ([`architecture.md`](architecture.md) chapter 11 External Dependencies).
 
 **The process must be able to write to the distribution folder.** The local record file is
 created in a `records` folder next to the executable and the log file in a `logs` folder, and
@@ -546,15 +546,15 @@ GUI does, and without the runtime none of it can come up.
 | Not included | Qt components the window does not use: translations, software OpenGL, the D3D and DXC compilers, network, SVG, image formats, icon engines, and touch input plugins |
 | VC++ runtime | The installer is not included; the DLLs are placed next to the executable. Only what the executables and DLLs in the distribution actually import is included |
 
-**How to build it.** [`scripts/package-gui.ps1`](../../scripts/package-gui.ps1) does the release build (which embeds the server address, the telemetry service address, and the administrator manifest) and
+**How to build it.** [`scripts/package-gui.ps1`](../../scripts/package-gui.ps1) does the release build (which embeds the server address, the server public key pin, the telemetry service address, and the administrator manifest) and
 gathers the distribution in one go. At the end it runs a closure check. Every DLL imported by the executables and DLLs in the distribution must be in the distribution or
 in Windows, and the VC++ runtime and Qt are not assumed to be in Windows. If even one is missing, it fails.
 
 ```powershell
-pwsh -File scripts/package-gui.ps1 -Server <name or IPv4> -QtDir <Qt kit root> [-Telemetry <name or IPv4>]
+pwsh -File scripts/package-gui.ps1 -Server <name or IPv4> -ServerPin sha256//<base64> -QtDir <Qt kit root> [-Telemetry <name or IPv4>]
 ```
 
-`-QtDir` is the root of the MSVC 64-bit kit (the parent of the folder that holds `bin\windeployqt.exe`). Without `-Telemetry` the build has no default telemetry service address ([`architecture.md`](architecture.md) 3.5 Startup Inputs).
+`-ServerPin` is the pin from [`control_plane.md`](control_plane.md) 3.6 TLS. The GUI takes no arguments, so it is built in. `-QtDir` is the root of the MSVC 64-bit kit (the parent of the folder that holds `bin\windeployqt.exe`). Without `-Telemetry` the build has no default telemetry service address ([`architecture.md`](architecture.md) 3.5 Startup Inputs).
 
 **The distribution.** This is the one built on this machine. 16 files, 30,155,983 bytes.
 

@@ -20,15 +20,16 @@
 
 namespace sangtachi::control {
 
-ControlChannel::ControlChannel(Counters& counters, const ExchangeTimeouts& timeouts)
-    : counters_(counters), timeouts_(timeouts), resolved_(resolved_promise_.get_future()) {}
+ControlChannel::ControlChannel(const tls::Pin& pin, Counters& counters, const ExchangeTimeouts& timeouts)
+    : pin_(pin), counters_(counters), timeouts_(timeouts), resolved_(resolved_promise_.get_future()) {}
 
 std::unique_ptr<ControlChannel> ControlChannel::start(std::string host, std::uint16_t port,
+                                                      const tls::Pin& pin,
                                                       platform::WaitHandle shutdown_event,
                                                       Counters& counters,
                                                       const ExchangeTimeouts& timeouts) {
     // make_unique 를 쓰지 않는다. 생성자가 비공개다.
-    std::unique_ptr<ControlChannel> channel(new ControlChannel(counters, timeouts));
+    std::unique_ptr<ControlChannel> channel(new ControlChannel(pin, counters, timeouts));
 
     channel->shutdown_event_ = platform::duplicate_event(shutdown_event);
     // 자동 리셋. 깨어난 쪽이 신호를 가져가므로 따로 리셋하지 않는다 (concurrency.md 2장, 8장).
@@ -163,7 +164,7 @@ void ControlChannel::serve(const network::Endpoint& server) {
             if (shutdown_signaled()) {
                 return;
             }
-            ExchangeResult result = exchange(server, request->bytes, shutdown_event_, timeouts_);
+            ExchangeResult result = exchange(server, pin_, request->bytes, shutdown_event_, timeouts_);
             if (result.status == ExchangeStatus::kAborted) {
                 // 종료다. 응답을 기다리지 않고 돌아간다. 소켓은 exchange 가 닫았다.
                 return;

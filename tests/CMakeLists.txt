@@ -35,6 +35,7 @@ if(WIN32)
         control/lobby_test.cpp
         control/ops_test.cpp
         control/runner_test.cpp
+        control/tls_test.cpp
         network/endpoint_test.cpp
         network/stun_test.cpp
         network/stun_client_test.cpp
@@ -85,6 +86,13 @@ target_link_libraries(sangtachi_tests
     PRIVATE sangtachi_warnings
     PRIVATE Catch2::Catch2WithMain
 )
+
+# 루프백 TLS 서버(control/loopback_tcp.hpp)가 OpenSSL 서버 쪽을 쓰고, 인증서와 키는 제어 서버 시험의 것을 읽는다.
+if(WIN32)
+    target_link_libraries(sangtachi_tests PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(sangtachi_tests PRIVATE
+        SANGTACHI_TEST_TLS_DIR="${PROJECT_SOURCE_DIR}/control-server/tests/tls")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
 include(Catch)

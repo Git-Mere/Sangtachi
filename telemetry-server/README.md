@@ -38,6 +38,7 @@ export AWS_ACCESS_KEY_ID=fakeLocalOnly AWS_SECRET_ACCESS_KEY=fakeLocalOnly
 export AWS_REGION=us-west-2 AWS_EC2_METADATA_DISABLED=true
 export SANGTACHI_TM_TABLE=<텔레메트리 테이블> SANGTACHI_TM_CP_TABLE=<제어 평면 테이블>
 export SANGTACHI_TM_ENDPOINT=http://127.0.0.1:8001 SANGTACHI_TM_PORT=18001
+export SANGTACHI_TM_TLS_CERT=../control-server/tests/tls/cert.pem SANGTACHI_TM_TLS_KEY=../control-server/tests/tls/key.pem
 PYTHONPATH=../control-server ../control-server/.venv/Scripts/python -m telemetry
 ```
 

@@ -87,8 +87,12 @@ docker stop sangtachi-ddb
 export AWS_ACCESS_KEY_ID=fakeLocalOnly AWS_SECRET_ACCESS_KEY=fakeLocalOnly
 export AWS_REGION=us-west-2 AWS_EC2_METADATA_DISABLED=true
 export SANGTACHI_CP_TABLE=cpE2E SANGTACHI_CP_ENDPOINT=http://127.0.0.1:8001 SANGTACHI_CP_PORT=18000
+export SANGTACHI_CP_TLS_CERT=tests/tls/cert.pem SANGTACHI_CP_TLS_KEY=tests/tls/key.pem
 .venv/Scripts/python -m controlplane
 ```
+
+- `tests/tls/` 의 인증서와 키는 시험 전용이다. 그 고정값은 `tests/tls/pin.txt` 에 있다. `curl` 로 부를 때
+  `-k --pinnedpubkey "$(cat tests/tls/pin.txt)"` 를 준다. 평문 요청은 응답을 받지 못한다(`control_plane.md` 3.6)
 
 - 가짜 키는 `SANGTACHI_CP_ENDPOINT` 를 루프백으로 줄 때만 쓴다. 이 변수를 빼면 요청이 실제 AWS 로
   간다

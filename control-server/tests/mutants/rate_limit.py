@@ -136,10 +136,10 @@ MUTANTS = [
          kills=[R("table-full-sweep-drops-all")],
          why="훑기는 상한에 닿지 않은 항목을 남긴다"),
     dict(id="rl-budget-before-parse", path=P,
-         old="        try:\n            req = await asyncio.wait_for(read_request(reader, paths), read_timeout_s)\n",
+         old="        try:\n            req = await asyncio.wait_for(read(), read_timeout_s)\n",
          new='        if rate.exhausted(src):\n            counters["rate_limited"] += 1\n'
              '            return error_response(OpError("rate_limited"))\n'
-             "        try:\n            req = await asyncio.wait_for(read_request(reader, paths), read_timeout_s)\n",
+             "        try:\n            req = await asyncio.wait_for(read(), read_timeout_s)\n",
          kills=[R("parse-error-before-budget")],
          why="예산 검사는 파싱 뒤다 (6.4, 7.2)"),
     dict(id="rl-count-room-locked", path=P,

@@ -31,7 +31,7 @@ EVENTS: dict[str, tuple[str, ...]] = {
     "server.started": ("bind", "port"),
     "counter": ("name", "value"),
 }
-COUNTER_NAMES = ("http_read_timeout", "internal_error", "rate_limited", "rate_table_full", "unavailable",
+COUNTER_NAMES = ("http_read_timeout", "tls_error", "internal_error", "rate_limited", "rate_table_full", "unavailable",
                  "metrics_put_error")
 
 

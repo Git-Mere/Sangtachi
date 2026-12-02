@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -23,6 +24,12 @@ from harness import cp_harness as H
 
 HARNESS = Path(H.__file__).resolve()
 PY = sys.executable
+
+
+def tls_connect(port: int, timeout: float) -> ssl.SSLSocket:
+    """하네스의 제어 서버에 TLS 로 붙는다 (control_plane.md 3.6). 인증서는 확인하지 않는다."""
+    raw = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    return H.client_tls().wrap_socket(raw, server_hostname="harness")
 
 # ---------------------------------------------------------------- check_rule
 
@@ -487,7 +494,7 @@ class Running:
 
     def post(self, op, body, timeout=10):
         data = json.dumps(body).encode("ascii")
-        with socket.create_connection(("127.0.0.1", self.cp_port), timeout=timeout) as s:
+        with tls_connect(self.cp_port, timeout) as s:
             s.sendall(f"POST /v1/{op} HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
                       f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode("ascii") + data)
             raw = b""
@@ -601,17 +608,18 @@ def test_injections_reach_the_real_server(running):
 
     # 붙들기: 응답이 오지 않는다. drop: 답 없이 닫는다.
     assert h.admin("hold count=1")["ok"]
-    with socket.create_connection(("127.0.0.1", h.cp_port), timeout=1) as s:
+    with tls_connect(h.cp_port, 5) as s:
+        s.settimeout(1)
         s.sendall(b"POST /v1/get_peers HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
         with pytest.raises(TimeoutError):
             s.recv(1)
     h.wait(r"HARNESS held op=get_peers")
     assert h.admin("drop count=1")["ok"]
-    with socket.create_connection(("127.0.0.1", h.cp_port), timeout=5) as s:
+    with tls_connect(h.cp_port, 5) as s:
         s.sendall(b"POST /v1/get_peers HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
         try:
             assert s.recv(1) == b""
-        except ConnectionResetError:
+        except (ConnectionResetError, ssl.SSLError):  # drop 은 TLS 종료 없이 끊는다
             pass
     h.wait(r"HARNESS dropped op=get_peers")
 

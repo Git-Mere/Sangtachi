@@ -72,7 +72,7 @@ ControlRequest request(Op op = Op::kGetPeers) {
 
 std::unique_ptr<ControlChannel> start_on(std::uint16_t port, WaitHandle shutdown, Counters& counters,
                                          const ExchangeTimeouts& timeouts = {}) {
-    auto channel = ControlChannel::start("127.0.0.1", port, shutdown, counters, timeouts);
+    auto channel = ControlChannel::start("127.0.0.1", port, sangtachi_test::test_pin(), shutdown, counters, timeouts);
     REQUIRE(channel != nullptr);
     const auto resolved = channel->wait_resolved();
     REQUIRE(resolved.has_value());
@@ -140,7 +140,7 @@ TEST_CASE("control_channel: a resolve failure is reported and the thread ends",
     const WsaContext wsa;
     OwnedEvent shutdown;
     Counters counters;
-    auto channel = ControlChannel::start("1.2.3", 8000, shutdown.get(), counters);
+    auto channel = ControlChannel::start("1.2.3", 8000, sangtachi_test::test_pin(), shutdown.get(), counters);
     REQUIRE(channel != nullptr);
     REQUIRE_FALSE(channel->wait_resolved().has_value());
     REQUIRE(channel->join_for(1000));

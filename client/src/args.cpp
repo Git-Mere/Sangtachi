@@ -166,12 +166,14 @@ std::string_view to_token(ArgError error) noexcept {
         case ArgError::MissingRoom:     return "missing_room";
         case ArgError::RoomWithoutRole: return "room_without_role";
         case ArgError::BadName:         return "bad_name";
+        case ArgError::BadPin:          return "bad_pin";
+        case ArgError::MissingPin:      return "missing_pin";
     }
     return "unknown";
 }
 
 ParseResult parse_args(std::span<const std::string_view> argv, std::string_view default_server,
-                       std::string_view default_telemetry) {
+                       std::string_view default_telemetry, std::string_view default_pin) {
     Args args;
     bool saw_positional = false;
 
@@ -200,7 +202,8 @@ ParseResult parse_args(std::span<const std::string_view> argv, std::string_view 
 
         const bool takes_value =
             token == "--server" || token == "--room" ||
-            token == "--stun" || token == "--name" || token == "--telemetry";
+            token == "--stun" || token == "--name" || token == "--telemetry" ||
+            token == "--server-pin";
         if (!takes_value) {
             return fail(ArgError::UnknownOption, token);
         }
@@ -223,6 +226,12 @@ ParseResult parse_args(std::span<const std::string_view> argv, std::string_view 
                 return fail(parsed.error, value);
             }
             args.telemetry = std::move(*parsed.value);
+        } else if (token == "--server-pin") {
+            auto pin = control::tls::parse_pin(value);
+            if (!pin) {
+                return fail(ArgError::BadPin, value);
+            }
+            args.server_pin = *pin;
         } else if (token == "--stun") {
             auto parsed = parse_host_port(value, 0, true);
             if (!parsed.value) {
@@ -272,6 +281,18 @@ ParseResult parse_args(std::span<const std::string_view> argv, std::string_view 
     }
     if (!args.server) {
         return fail(ArgError::MissingServer, "--server");
+    }
+    // 서버 공개키 고정값 (architecture.md 3.5, control_plane.md 3.6). 제어 서버 주소가 늘 있으므로 늘 필요하다.
+    // 빌드에 넣은 값은 --server-pin 이 없을 때만 쓰고 같은 형식 검사를 한다.
+    if (!args.server_pin && !default_pin.empty()) {
+        auto pin = control::tls::parse_pin(default_pin);
+        if (!pin) {
+            return fail(ArgError::BadPin, default_pin);
+        }
+        args.server_pin = *pin;
+    }
+    if (!args.server_pin) {
+        return fail(ArgError::MissingPin, "--server-pin");
     }
     if (!args.telemetry && !default_telemetry.empty()) {
         auto parsed = parse_host_port(default_telemetry, kTelemetryPort, false);

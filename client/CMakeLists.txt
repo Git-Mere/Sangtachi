@@ -24,8 +24,10 @@ target_include_directories(sangtachi_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# OpenSSL 3 (ADR 0050 결정 12). control/tls 만 쓴다. 헤더는 공개 헤더에 들이지 않는다. 찾는 것은 최상위 CMakeLists.txt 다.
 target_link_libraries(sangtachi_core
     PRIVATE sangtachi_warnings
+    PRIVATE OpenSSL::SSL OpenSSL::Crypto
 )
 
 # OS 라이브러리는 플랫폼 조건 아래 둔다. 링크 목록이 어느 플랫폼의 것인지를 파일에 드러내는 것이
@@ -98,6 +100,14 @@ endif()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated_client/sangtachi/default_telemetry.hpp"
      CONTENT "#pragma once\n\n// client/CMakeLists.txt 에서 만든다. 고치지 않는다.\n\n#include <string_view>\n\nnamespace sangtachi {\ninline constexpr std::string_view kDefaultTelemetry = \"@SANGTACHI_DEFAULT_TELEMETRY@\";\n}  // namespace sangtachi\n"
      @ONLY)
+# 서버 공개키 고정값의 기본값 (architecture.md 3.5, control_plane.md 3.6). 규칙은 위 SANGTACHI_DEFAULT_SERVER 와 같다.
+# 비우면 --server-pin 이 필수다. 형식 검사는 기동 시 parse_args 가 --server-pin 과 같은 규칙으로 한다.
+if(NOT SANGTACHI_SERVER_PIN MATCHES "^[A-Za-z0-9+/=]*$")
+    message(FATAL_ERROR "SANGTACHI_SERVER_PIN may only contain letters, digits, '+', '/' and '=' (got '${SANGTACHI_SERVER_PIN}')")
+endif()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated_client/sangtachi/default_server_pin.hpp"
+     CONTENT "#pragma once\n\n// client/CMakeLists.txt 에서 만든다. 고치지 않는다.\n\n#include <string_view>\n\nnamespace sangtachi {\ninline constexpr std::string_view kDefaultServerPin = \"@SANGTACHI_SERVER_PIN@\";\n}  // namespace sangtachi\n"
+     @ONLY)
 target_include_directories(sangtachi_client PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated_client")
 
 # 배포 빌드의 관리자 권한 요구. 근거는 최상위 CMakeLists.txt 의 SANGTACHI_REQUIRE_ADMIN 에 있다.
@@ -111,6 +121,9 @@ if(SANGTACHI_BUILD_GUI)
     # 창에 서버 칸이 없고 인자도 받지 않으므로 기본값이 없으면 늘 기동 실패다 (ADR 0034).
     if(SANGTACHI_DEFAULT_SERVER STREQUAL "")
         message(FATAL_ERROR "SANGTACHI_BUILD_GUI needs -DSANGTACHI_DEFAULT_SERVER=<name or IPv4>[:<port>]. The GUI has no server field (ADR 0034)")
+    endif()
+    if(SANGTACHI_SERVER_PIN STREQUAL "")
+        message(FATAL_ERROR "SANGTACHI_BUILD_GUI needs -DSANGTACHI_SERVER_PIN=sha256//<base64>. The GUI takes no arguments (ADR 0034, ADR 0050)")
     endif()
     find_package(Qt6 REQUIRED COMPONENTS Widgets)
 

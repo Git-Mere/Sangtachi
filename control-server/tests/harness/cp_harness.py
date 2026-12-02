@@ -81,6 +81,7 @@ import secrets
 import select
 import shutil
 import socket
+import ssl
 import struct
 import sys
 import tempfile
@@ -103,6 +104,9 @@ from controlplane.constants import (DDB_CONNECT_TIMEOUT_S, DDB_MAX_ATTEMPTS, DDB
 from controlplane.errors import STATUS, OpError  # noqa: E402
 
 HOST = "127.0.0.1"
+# 시험용 TLS 인증서와 키, 그 고정값 (control_plane.md 3.6). 진짜 클라이언트는 --server-pin 으로 PIN_FILE 의 값을 받는다.
+TLS_DIR = Path(__file__).resolve().parents[1] / "tls"
+PIN_FILE = TLS_DIR / "pin.txt"
 DEFAULT_DDB = "http://127.0.0.1:8001"
 DOCKER_CMD = ("docker run -d --rm --name sangtachi-ddb -p 127.0.0.1:8001:8000 amazon/dynamodb-local:3.3.1 "
               "-jar DynamoDBLocal.jar -inMemory -sharedDb")
@@ -728,9 +732,18 @@ def parse_response(op: str, raw: bytes) -> dict:
     return reply
 
 
+def client_tls() -> ssl.SSLContext:
+    """하네스 자신의 서버에 붙는 클라이언트. 같은 프로세스의 서버라 인증서를 확인하지 않는다."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 async def cp_call(port: int, op: str, body: dict) -> dict:
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(HOST, port), CP_CALL_TIMEOUT_S)
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(HOST, port, ssl=client_tls(), server_hostname="harness"), CP_CALL_TIMEOUT_S)
     except (OSError, TimeoutError) as exc:
         raise CpCallError(op, "transport") from exc
     try:
@@ -992,14 +1005,18 @@ class Harness:
         if rule is None:
             await _orig(reader, writer)
             return
-        from controlplane.server import Closed, read_request
+        from controlplane.server import Closed, TLSFailed, read_request
+
+        async def handshake_and_read():
+            await self.server.start_tls(writer)  # 진짜 서버처럼 TLS 를 세운 뒤 요청을 읽는다 (3.6)
+            return await read_request(reader)
 
         op = "-"
         try:
             try:
-                req = await asyncio.wait_for(read_request(reader), SERVER_READ_TIMEOUT_S)
+                req = await asyncio.wait_for(handshake_and_read(), SERVER_READ_TIMEOUT_S)
                 op = req.op
-            except (OpError, Closed, TimeoutError, OSError):
+            except (OpError, Closed, TLSFailed, TimeoutError, OSError):
                 pass
             hlog("held" if kind == "hold" else "dropped", op=op)
             if kind == "hold":
@@ -1161,7 +1178,8 @@ class Harness:
             # name 은 2.7 형식이어야 한다. 형식 오류는 room_not_found 전에 bad_request 로 끝나 예산을 쓰지 않는다 (7.3).
             body = json.dumps({"room_id": room_id, "client_nonce": secrets.token_hex(16),
                                "name": "burn"}).encode("ascii")
-            reader, writer = await asyncio.open_connection(HOST, self.cp_port)
+            reader, writer = await asyncio.open_connection(HOST, self.cp_port, ssl=client_tls(),
+                                                           server_hostname="harness")
             try:
                 writer.write(b"POST /v1/join_room HTTP/1.1\r\nHost: harness\r\nContent-Type: application/json\r\n"
                              b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\nConnection: close\r\n\r\n"
@@ -1247,7 +1265,7 @@ class Harness:
 async def amain(args, admin_client, server_client, table: str, cleanup=None) -> None:
     from controlplane.__main__ import install_stop_signals
     from controlplane.ops import Service
-    from controlplane.server import Server
+    from controlplane.server import Server, tls_context
     from controlplane.store import Store
 
     inj = Injections()
@@ -1256,7 +1274,8 @@ async def amain(args, admin_client, server_client, table: str, cleanup=None) -> 
 
     store = Store(table, server_client, on_write=lambda p, l, s: holder["h"].on_write(p, l, s))
     service = Service(store, now_ms=lambda: cp_clock.now_wall_ms() + inj.offset_ms)
-    server = Server(lambda req: holder["h"].dispatch(req), service_counters=service.counters)
+    server = Server(lambda req: holder["h"].dispatch(req), service_counters=service.counters,
+                    ssl_context=tls_context(str(TLS_DIR / "cert.pem"), str(TLS_DIR / "key.pem")))
     h = Harness(admin_client, store, service, server, inj, rate_clock)
     holder["h"] = h
     h.reset_rate()

@@ -1537,7 +1537,7 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 
 ### Stretch 3: GUI polish
 
-[ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the scope: the three admission control screens and the member count. The screen rules are owned by
+[ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the scope: the three admission control screens and the member count. [ADR 0049](decisions/0049-failures-show-a-cause-sentence-without-the-code.md) added the failure display. The screen rules are owned by
 [`architecture.md`](architecture.md) 3.5 GUI executable and Member list.
 
 **Work.**
@@ -1546,11 +1546,13 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 - Host: move join requests into lines inside the member list, with the seconds left in the approval window and the `Accept` and `Reject` buttons in a cell merging the virtual IP cell and the connection state cell. Move the lock check box to the right of the own virtual IP line
 - Host console: the seconds left in the approval window in the request guide and in the room `help`
 - The member count above the member list
+- Show failures as a cause sentence without the code, on the GUI status line and the console screen. The `FAIL` line of redirected standard output stays
 
 **Verification.**
 
 - Client unit tests. A request's deadline is set by when it was first seen and the approval window. A player's wait is true only while it polls `get_peers`.
   Request lines come below the roster lines and only for a host. The seconds left do not go below 0. Mutations of the seconds-left count die
+- Client unit tests. Each failure path sets the cause of the [`architecture.md`](architecture.md) chapter 8 failure sentence table. The `FAIL` line goes only to redirected output. Mutations of each branch choosing the cause die
 - `scripts/test.ps1 -Full`
 - A human check. Run the accept flow once with a Linux console host and a Windows GUI player, and once with a Windows GUI host and player
 

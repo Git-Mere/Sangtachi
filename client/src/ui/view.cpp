@@ -147,7 +147,7 @@ std::optional<std::string> fail_text(const ScreenState& state) {
     if (state.fail_seq == 0) {
         return std::nullopt;
     }
-    return control::fail_line(state.fail_code, state.fail_peer.view());
+    return control::fail_sentence(state.fail_code, state.fail_reason, state.fail_peer.view());
 }
 
 bool fail_is_new(std::uint32_t shown_seq, const ScreenState& state) noexcept {

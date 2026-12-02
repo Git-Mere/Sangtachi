@@ -457,8 +457,9 @@ stun.nextcloud.com:3478
 > **왜.** 로그 파일이 곧 방 코드 목록이 되면 로그 열람이 방 탈취다. 표준 출력은 사람이 보는
 > 화면이고 리다이렉트하지 않는 것이 기본이다.
 
-**실패도 표준 출력이다.** [`spec.md`](spec.md) FR-13 의 실패 코드와 사람이 읽는 문장을 한
-줄에 같이 낸다. 코드는 8장 실패 진단이 소유하고 문장도 그 표에 있다.
+**실패도 표준 출력이다.** 표준 출력이 리다이렉트되면 [`spec.md`](spec.md) FR-13 의 실패 코드와 사람이 읽는 문장을 한
+줄에 같이 낸다. 코드는 8장 실패 진단이 소유하고 문장은 8장 실패 문장 표에 있다. **표준 출력이 콘솔이면 `FAIL` 줄을 내지 않고
+그 문장만 안내 줄로 낸다**(아래 로비 안내).
 
 ```text
 ROOM <room_id>
@@ -557,6 +558,7 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 | 참가 요청이 처음 보일 때(호스트) | 그 이름, 답할 `approve`·`reject` 명령, 승인 창의 길이 |
 | 승인 창이 지나 거절했을 때(호스트) | 그 이름 |
 | `ROOM` 줄 뒤 | 다음 할 일과 자기 가상 IP. 플레이어면 다음 할 일은 호스트의 수락을 기다리는 것이다 |
+| 실패했을 때 | 8장 실패 문장 표의 문장. `FAIL` 줄 대신이다 |
 | 세션이 `CONNECTED` 에 들어갔을 때 | 그 상대의 이름 |
 | `name` 으로 이름을 바꿨을 때 | 바꾼 이름 |
 | 로비 명령을 받지 않았을 때 | 사유마다 한 줄. 위 `WARN` 줄은 그대로 로그에 남는다 |
@@ -568,7 +570,7 @@ Phase 1 의 송수신 확인에 쓰던 시험용 입력은 두지 않는다. 근
 - 안내 줄은 `ROOM` 이나 `FAIL` 로 시작하지 않는다. 스크립트가 첫 낱말로 줄을 가르기 때문이다
 - **안내의 문구는 계약이 아니다.** 시험은 문구로 판정하지 않는다. 문구는 코드(`client/src/control/lobby.cpp`)에 있다
 
-**입력 자리 표시.** 표준 출력이 콘솔이면 입력을 기다리는 동안 `> ` 를 띄운다. 표준 출력의 줄은 `ROOM`, `FAIL` 을 포함해 모두 CR 하나로 시작해 떠 있던 `> ` 를 덮어쓰고, 줄 뒤에 `> ` 를 다시 띄운다. 출력이 없는 명령 뒤에도 다시 띄운다. 종료하기 전에 지운다. 리다이렉트된 표준 출력에는 CR 도 `> ` 도 쓰지 않는다.
+**입력 자리 표시.** 표준 출력이 콘솔이면 입력을 기다리는 동안 `> ` 를 띄운다. 표준 출력의 줄은 `ROOM` 을 포함해 모두 CR 하나로 시작해 떠 있던 `> ` 를 덮어쓰고, 줄 뒤에 `> ` 를 다시 띄운다. 출력이 없는 명령 뒤에도 다시 띄운다. 종료하기 전에 지운다. 리다이렉트된 표준 출력에는 CR 도 `> ` 도 쓰지 않는다.
 
 > **왜 콘솔일 때만인가.** 안내를 늘 내면 표준 출력을 읽는 스크립트가 줄마다 안내인지를 가려야 한다. 사람이 보는 창과
 > 스크립트가 읽는 출력은 콘솔 여부로 이미 갈린다.
@@ -627,7 +629,7 @@ Qt 런타임).
 | `quit` | 창 닫기. 확인을 묻지 않는다 |
 | `help`, `counters` | 없다 |
 | `ROOM` 줄 | 방 코드 표시와 복사 버튼 |
-| `FAIL` 줄 | 창 안의 상태 줄. 실패 코드, `<상대>`, 8장의 문장을 모두 보인다 |
+| `FAIL` 줄 | 창 안의 상태 줄. 8장 실패 문장 표의 문장만 보인다. 코드는 보이지 않는다 |
 | 로비 안내와 방 안내 | 창의 상태. 방에 있으면 방 코드, 이름, 자기 가상 IP 를 보인다. 플레이어가 호스트의 수락을 기다리는 동안은 상태 줄에 그 사실과 방 코드를 보인다. 그 대기는 `get_peers` 를 폴링하는 동안이다(`control_plane.md` 8.4) |
 | `Loading...` | 준비가 끝날 때까지 `Loading...` 을 보이고 버튼을 끈다 |
 | 기동 실패의 창 | 대화 상자. `ERROR` 줄과 로그 파일 이름을 보이고, 닫으면 끝난다. 사람이 닫지 않았는데 끝날 때도 같다(`concurrency.md` 7장 GUI 빌드의 종료) |
@@ -995,19 +997,40 @@ Windows 라우팅은 가상 어댑터에 `10.100.0.0/24` 경로를 붙여 처리
 | `PEER_HANDSHAKE_FAILED` | 핸드셰이크 | 펀치 마감까지 둘 중 **하나만 성립** |
 | `TUNNEL_DROPPED` | 유지 | 수립 후 유휴 타임아웃 동안 상대 패킷 무수신 |
 
-**사람에게 보이는 문장은 이 표가 소유한다.** 코드와 문장을 같이 내는 규칙은 3.5 기동 입력의
-표준 출력 절에 있고, GUI 도 같은 문장을 쓴다([`spec.md`](spec.md) FR-15). 문장은 영어다(3.5 로비 안내).
+**사람에게 보이는 문장은 아래 실패 문장 표가 소유한다.** 코드는 사람에게 보이지 않는다. 기록, 로그, 텔레메트리와
+리다이렉트된 표준 출력의 `FAIL` 줄에만 있다. 문장을 어디에 내는지는 3.5 기동 입력의 표준 출력 절과 GUI 표가 정한다.
+문장은 영어다(3.5 로비 안내).
 
-| 코드 | 사람이 읽는 문장 |
-|------|------------------|
-| `STUN_DISCOVERY_FAILED` | Could not find this computer's internet address. Check the network connection and try again. |
-| `CONTROL_PLANE_EXCHANGE_FAILED` | Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you. |
-| `HOLE_PUNCH_TIMEOUT` | Could not make a direct connection to the other player. Try again with one of you on a different network. |
-| `PEER_HANDSHAKE_FAILED` | The connection opened in one direction only. Check the firewall settings and try again. |
-| `TUNNEL_DROPPED` | The connection to the other player was lost. They may have left, or the network is unstable. |
+**실패 문장 표.** `CONTROL_PLANE_EXCHANGE_FAILED` 는 원인에 따라 문장이 갈린다. 원인은 클라이언트가 받은 제어 평면 오류
+코드([`control_plane.md`](control_plane.md) 4.1)와 그것을 받은 연산, 또는 로비의 마감이다. `<상대>` 는 3.5 의 `<상대>` 표의
+값이고, `-` 이면 문장에 이름을 넣지 않는다.
 
-**문장은 다음에 할 일을 말한다.** 원인을 단정하지 않는다. 위 판정 근거는 우리가 관측한 것이고
-그 관측이 곧 원인은 아니기 때문이다.
+| 코드 | 원인 | 사람이 읽는 문장 |
+|------|------|------------------|
+| `STUN_DISCOVERY_FAILED` | | Could not find this computer's internet address. Check the network. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `join_room` 의 `room_not_found` | Room not found. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_expired`. 다른 연산의 `room_not_found`. 방을 세운 호스트의 방이 서버에서 끝남(`control_plane.md` 4.6 오류 표의 첫 행) | This room has ended. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_full` | Room is full. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `name_taken` | Name already taken in this room. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_locked` | Room is locked. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `get_peers` 의 `unauthorized` | The host did not accept you. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `get_peers` 폴링 마감 | Timed out waiting for the host. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | 전송 오류, `internal`, `unavailable` | Could not reach the server. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `rate_limited` | Too many tries. Wait a moment. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | 그 밖 | Could not exchange room information. |
+| `HOLE_PUNCH_TIMEOUT` | | Could not connect directly to `<상대>`. |
+| `PEER_HANDSHAKE_FAILED` | | Connection to `<상대>` opened one way only. Check the firewall. |
+| `TUNNEL_DROPPED` | | Connection to `<상대>` was lost. |
+
+**서버가 알려 준 원인은 그대로 말한다.** 관측만 있는 실패는 원인을 단정하지 않고 다음 할 일을 말한다. 판정 근거 표는 우리가
+관측한 것이고 그 관측이 곧 원인은 아니기 때문이다.
+
+- 수락을 기다리던 플레이어의 `get_peers` 가 `unauthorized` 인 것은 호스트가 거절했거나 승인 창이 지난 것이다. 둘 다 서버에서는
+  같은 거절이라 플레이어는 가르지 못한다(`control_plane.md` 4.6 수락과 거절). 그래서 문장 하나로 묶는다
+- 호스트가 응답하면 승인 창이 플레이어의 마감보다 먼저 끝나 거절로 온다(`protocol.md` 11장 승인 창). 그래서 `get_peers` 폴링
+  마감은 대개 호스트가 응답하지 않을 때다
+
+결정과 버린 대안은 [ADR 0049](decisions/0049-실패는-코드-없이-원인-문장으로-보인다.md) 다.
 
 **로그에는 코드만 남는다.** 9장 로그 계약이 문장을 싣지 않는다. 문장은 사람이 보는 경로에만
 나간다.
@@ -1311,7 +1334,7 @@ Phase 2~3의 검증 항목이 "`STUN_DISCOVERY_FAILED` 기록", "로그로 확�
 | 출력처 | 로그 파일과 표준 오류(stderr). 아래 "로그 파일" 이 둘의 몫을 가른다. 한 줄은 쓰기 호출 하나라 버퍼링에 갇히지 않아 크래시 직전 줄이 남는다 |
 | 수준 | `INFO`, `WARN`, `ERROR` 셋. 더 나누지 않는다 |
 | 단위 | 한 줄에 이벤트 하나. **값에 공백과 제어문자를 싣지 않는다.** 둘 다 밑줄 하나로 바꾼다. 이스케이프 표기도 따옴표도 쓰지 않는다 |
-| 실패 표기 | 8장의 실패 코드 문자열을 **그대로** 쓴다. 번역하거나 다른 말로 바꾸지 않는다. 이 규칙은 로그에만 적용한다. 사람에게 보이는 문장은 8장의 문장 표가 갖고 3.5 기동 입력의 `FAIL` 줄이 나른다 |
+| 실패 표기 | 8장의 실패 코드 문자열을 **그대로** 쓴다. 번역하거나 다른 말로 바꾸지 않는다. 이 규칙은 로그에만 적용한다. 사람에게 보이는 문장은 8장 실패 문장 표가 갖고 3.5 기동 입력의 `FAIL` 줄, 안내 줄, GUI 상태 줄이 나른다 |
 
 **로그 파일.** 실행 파일 폴더 아래 `logs\` 에 프로세스마다 하나다. 이름은 같은 프로세스의 로컬 기록 파일과 같다. 경로를 얻는 법, 폴더 만들기, 같은 이름이 있을 때의 실패, 와이드 문자 경로는 아래 로컬 기록 파일의 "경로" 와 같다. 폴더 이름만 다르다.
 

@@ -55,6 +55,7 @@ public:
     void adapter_files_missing() override {}
     void print_line(std::string_view /*line*/) override {}
     void guide_line(std::string_view /*line*/) override {}
+    void redirected_line(std::string_view /*line*/) override {}
     void command_begin() override {}
     void command_end() override {}
     [[nodiscard]] bool screen(const ScreenState& state) override;

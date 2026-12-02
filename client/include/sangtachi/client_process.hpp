@@ -49,9 +49,10 @@ public:
     // 실행 파일 옆의 파일 셋 가운데 없는 것이 있다 (architecture.md 7장 어댑터 수명). 그 ERROR 줄 뒤에 부른다.
     virtual void adapter_files_missing() = 0;
 
-    // ROOM 과 FAIL 줄, 안내 줄 (control/lobby.hpp 의 PrintLine 과 GuideLine).
+    // ROOM 줄, 안내 줄, 리다이렉트된 표준 출력에만 나가는 FAIL 줄 (control/lobby.hpp 의 PrintLine 과 GuideLine).
     virtual void print_line(std::string_view line) = 0;
     virtual void guide_line(std::string_view line) = 0;
+    virtual void redirected_line(std::string_view line) = 0;
 
     // 명령 한 줄을 처리하기 전과 뒤.
     virtual void command_begin() = 0;

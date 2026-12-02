@@ -433,7 +433,7 @@ private:
         }
         CHECK(lobby.fail_count() == fails);
         if (last_fail != nullptr) {
-            CHECK(fail_line(lobby.last_fail().code, lobby.last_fail().peer) == *last_fail);
+            CHECK(fail_line(lobby.last_fail().code, lobby.last_fail().reason, lobby.last_fail().peer) == *last_fail);
         }
     }
 
@@ -441,7 +441,11 @@ private:
     std::vector<std::uint32_t> open_failures;
 };
 
-const std::string kCpefLine = fail_line(FailCode::kControlPlaneExchangeFailed);
+const std::string kCpefPrefix = "FAIL CONTROL_PLANE_EXCHANGE_FAILED - ";
+
+bool is_cpef(const std::string& line) {
+    return line.rfind(kCpefPrefix, 0) == 0;
+}
 
 }  // namespace
 
@@ -449,29 +453,45 @@ const std::string kCpefLine = fail_line(FailCode::kControlPlaneExchangeFailed);
 
 TEST_CASE("lobby: fail lines carry the code, the peer and the sentence of architecture 8") {
     // architecture.md 3.5: `FAIL <코드> <상대> <문장>`. 칸은 늘 있다. 세션 전이거나 방 전체의 실패는 `-` 다.
+    // 문장은 8장 실패 문장 표다. 상대가 있으면 문장에 그 이름이 든다.
     struct Row {
         FailCode code;
+        FailReason reason;
         std::string_view peer;
         std::string_view line;
     };
     const Row rows[] = {
-        {FailCode::kStunDiscoveryFailed, "-",
-         "FAIL STUN_DISCOVERY_FAILED - Could not find this computer's internet address. Check the network connection and try again."},
-        {FailCode::kControlPlaneExchangeFailed, "-",
-         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you."},
-        {FailCode::kHolePunchTimeout, "Bob",
-         "FAIL HOLE_PUNCH_TIMEOUT Bob Could not make a direct connection to the other player. Try again with one of you on a different network."},
-        {FailCode::kPeerHandshakeFailed, "bob_01",
-         "FAIL PEER_HANDSHAKE_FAILED bob_01 The connection opened in one direction only. Check the firewall settings and try again."},
-        {FailCode::kTunnelDropped, "Host",
-         "FAIL TUNNEL_DROPPED Host The connection to the other player was lost. They may have left, or the network is unstable."},
+        {FailCode::kStunDiscoveryFailed, FailReason::kNone, "-",
+         "FAIL STUN_DISCOVERY_FAILED - Could not find this computer's internet address. Check the network."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kNone, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not exchange room information."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kRoomNotFound, "-", "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Room not found."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kRoomEnded, "-", "FAIL CONTROL_PLANE_EXCHANGE_FAILED - This room has ended."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kRoomFull, "-", "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Room is full."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kNameTaken, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Name already taken in this room."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kRoomLocked, "-", "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Room is locked."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kNotAccepted, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - The host did not accept you."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kHostTimeout, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Timed out waiting for the host."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kServerUnreachable, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not reach the server."},
+        {FailCode::kControlPlaneExchangeFailed, FailReason::kRateLimited, "-",
+         "FAIL CONTROL_PLANE_EXCHANGE_FAILED - Too many tries. Wait a moment."},
+        {FailCode::kHolePunchTimeout, FailReason::kNone, "Bob", "FAIL HOLE_PUNCH_TIMEOUT Bob Could not connect directly to Bob."},
+        {FailCode::kHolePunchTimeout, FailReason::kNone, "-", "FAIL HOLE_PUNCH_TIMEOUT - Could not connect directly."},
+        {FailCode::kPeerHandshakeFailed, FailReason::kNone, "bob_01",
+         "FAIL PEER_HANDSHAKE_FAILED bob_01 Connection to bob_01 opened one way only. Check the firewall."},
+        {FailCode::kTunnelDropped, FailReason::kNone, "Host", "FAIL TUNNEL_DROPPED Host Connection to Host was lost."},
+        {FailCode::kTunnelDropped, FailReason::kNone, "", "FAIL TUNNEL_DROPPED - Connection was lost."},
     };
     for (const auto& row : rows) {
-        CHECK(fail_line(row.code, row.peer) == row.line);
+        INFO(row.line);
+        CHECK(fail_line(row.code, row.reason, row.peer) == row.line);
     }
-    // 이름을 주지 않거나 빈 이름이면 `-` 다.
-    CHECK(fail_line(FailCode::kStunDiscoveryFailed) == rows[0].line);
-    CHECK(fail_line(FailCode::kStunDiscoveryFailed, "") == rows[0].line);
+    // 이름을 주지 않으면 `-` 다.
+    CHECK(fail_line(FailCode::kStunDiscoveryFailed, FailReason::kNone) == rows[0].line);
     CHECK(room_line("ABCDEF") == "ROOM ABCDEF");
 }
 
@@ -776,7 +796,7 @@ TEST_CASE("lobby: a missing room gives one FAIL line and the next join works") {
     sim.reply(err<Issued>(Outcome::kDefinite, Failure::kRoomNotFound));
 
     REQUIRE(sim.printed.size() == 1);
-    CHECK(sim.printed[0] == kCpefLine);
+    CHECK(is_cpef(sim.printed[0]));
     const LogLine* result = sim.last_log("control.result");
     REQUIRE(result != nullptr);
     REQUIRE(result->fields.size() == 3);
@@ -937,6 +957,23 @@ void reply_error(Sim& sim, Outcome outcome, Failure failure) {
     }
 }
 
+// architecture.md 8장 실패 문장 표: 서버 오류 코드와 그것을 받은 연산에서 정하는 원인.
+FailReason expected_reason(http::Op op, Failure failure) {
+    switch (failure) {
+        case Failure::kRoomNotFound: return op == http::Op::kJoinRoom ? FailReason::kRoomNotFound : FailReason::kRoomEnded;
+        case Failure::kRoomExpired: return FailReason::kRoomEnded;
+        case Failure::kRoomFull: return FailReason::kRoomFull;
+        case Failure::kNameTaken: return FailReason::kNameTaken;
+        case Failure::kRoomLocked: return FailReason::kRoomLocked;
+        case Failure::kUnauthorized: return op == http::Op::kGetPeers ? FailReason::kNotAccepted : FailReason::kNone;
+        case Failure::kRateLimited: return FailReason::kRateLimited;
+        case Failure::kTransport:
+        case Failure::kInternal:
+        case Failure::kUnavailable: return FailReason::kServerUnreachable;
+        default: return FailReason::kNone;
+    }
+}
+
 }  // namespace
 
 TEST_CASE("lobby: transient failures retry three times in total with the same body") {
@@ -968,7 +1005,8 @@ TEST_CASE("lobby: transient failures retry three times in total with the same bo
             }
             CHECK(sim.count_sent(op) == base + 2);  // reach 가 보낸 첫 시도 + 재시도 둘
             REQUIRE(sim.printed.size() == printed_before + 1);
-            CHECK(sim.printed.back() == kCpefLine);
+            CHECK(is_cpef(sim.printed.back()));
+            CHECK(sim.lobby.last_fail().reason == FailReason::kServerUnreachable);
             CHECK(sim.lobby.in_lobby());
             sim.advance(10000);
             CHECK(sim.count_sent(op) == base + 2);
@@ -1023,7 +1061,12 @@ TEST_CASE("lobby: definite failures fail at once without retry") {
             const auto base = sim.count_sent(op);
             reply_error(sim, Outcome::kDefinite, failure);
             REQUIRE(sim.count_fail() == 1);
-            CHECK(sim.printed.back() == kCpefLine);
+            CHECK(is_cpef(sim.printed.back()));
+            // architecture.md 8장 실패 문장 표의 원인. 콘솔 안내 줄도 같은 문장이다.
+            const FailReason reason = sim.lobby.last_fail().reason;
+            CHECK(reason == expected_reason(op, failure));
+            const std::string guide = "  " + fail_sentence(FailCode::kControlPlaneExchangeFailed, reason, "");
+            CHECK(std::find(sim.guides.begin(), sim.guides.end(), guide) != sim.guides.end());
             CHECK(sim.lobby.in_lobby());
             CHECK(sim.timers.empty());
             CHECK(sim.count_log("session.failed") == 1);
@@ -1084,7 +1127,7 @@ TEST_CASE("lobby: STUN failure prints one FAIL line and returns to the lobby") {
         }
         sim.stun_done(row.ok, row.empty ? std::vector<StunMapping>{} : two_mappings());
         REQUIRE(sim.count_fail() == 1);
-        CHECK(sim.printed.back() == fail_line(FailCode::kStunDiscoveryFailed));
+        CHECK(sim.printed.back() == fail_line(FailCode::kStunDiscoveryFailed, FailReason::kNone));
         CHECK(sim.count_log("session.failed") == 0);  // StunClient 가 이미 냈다
         CHECK(sim.lobby.in_lobby());
         CHECK(sim.timers.empty());
@@ -1167,7 +1210,8 @@ TEST_CASE("lobby: the get_peers deadline is 60s from the register response") {
         REQUIRE(sim.now <= registered_at + kGetPeersDeadlineMs);
     }
     CHECK(sim.now == registered_at + kGetPeersDeadlineMs);
-    CHECK(sim.printed.back() == kCpefLine);
+    CHECK(is_cpef(sim.printed.back()));
+    CHECK(sim.lobby.last_fail().reason == FailReason::kHostTimeout);
     CHECK(sim.lobby.in_lobby());
 }
 
@@ -1234,7 +1278,7 @@ TEST_CASE("lobby: a player reply without exactly one peer is a transport error")
             }
             sim.advance(kGetPeersPollMs);
         }
-        CHECK(sim.printed.back() == kCpefLine);
+        CHECK(is_cpef(sim.printed.back()));
         CHECK(sim.lobby.in_lobby());
     }
 }
@@ -1325,7 +1369,10 @@ TEST_CASE("lobby: host_report first row errors stop reporting and go to the lobb
             REQUIRE(sim.in_flight->op == http::Op::kHostReport);
             sim.reply(err<HostReport>(Outcome::kDefinite, failure));
             REQUIRE(sim.count_fail() == 1);
-            CHECK(sim.printed.back() == kCpefLine);
+            CHECK(is_cpef(sim.printed.back()));
+            // 방을 세운 뒤면 방이 끝난 것이다. 그 전이면 그 오류의 원인이다.
+            CHECK(sim.lobby.last_fail().reason ==
+                  (settled ? FailReason::kRoomEnded : expected_reason(http::Op::kHostReport, failure)));
             CHECK(sim.lobby.in_lobby());
             CHECK_FALSE(sim.lobby.host_reporting());
             CHECK(sim.timers.empty());
@@ -1404,7 +1451,7 @@ TEST_CASE("lobby: a dropped request ends the attempt") {
         }
         CHECK(sim.dropped == 1);
         REQUIRE(sim.count_fail() == 1);
-        CHECK(sim.printed.back() == kCpefLine);
+        CHECK(is_cpef(sim.printed.back()));
         CHECK(sim.lobby.in_lobby());
         CHECK_FALSE(sim.lobby.request_pending());
         CHECK(sim.timers.empty());
@@ -1421,7 +1468,7 @@ TEST_CASE("lobby: a nonce failure sends nothing and fails") {
     sim.command("host");
     CHECK(sim.sent.empty());
     REQUIRE(sim.count_fail() == 1);
-    CHECK(sim.printed.back() == kCpefLine);
+    CHECK(is_cpef(sim.printed.back()));
     CHECK(sim.lobby.in_lobby());
     sim.fail_nonce = false;
     sim.command("join ABCDEF");
@@ -1459,7 +1506,7 @@ TEST_CASE("lobby: replies that do not match are not used") {
         bool started_stun = false;
         for (const auto& a : actions) {
             if (const auto* p = std::get_if<PrintLine>(&a)) {
-                printed_fail = printed_fail || p->text == kCpefLine;
+                printed_fail = printed_fail || is_cpef(p->text);
             }
             started_stun = started_stun || std::holds_alternative<StartStun>(a);
         }
@@ -1634,7 +1681,7 @@ TEST_CASE("lobby: after name_taken a renamed join carries the new name") {
     REQUIRE(sim.in_flight.has_value());
     CHECK(body_string(sim.in_flight->body, "name") == "Alice");
     sim.reply(err<Issued>(Outcome::kDefinite, Failure::kNameTaken));
-    CHECK(sim.printed == std::vector<std::string>{kCpefLine});
+    CHECK((sim.printed.size() == 1 && is_cpef(sim.printed[0])));
     CHECK(sim.lobby.in_lobby());
     sim.advance(10000);
     CHECK(sim.count_sent(http::Op::kJoinRoom) == 1);  // 8.3: 확정 오류는 재시도하지 않는다
@@ -1670,7 +1717,7 @@ TEST_CASE("lobby: an invalid start name never reaches the server") {
         Sim sim{std::string(name)};
         sim.command("host");
         CHECK(sim.sent.empty());
-        CHECK(sim.printed == std::vector<std::string>{kCpefLine});
+        CHECK((sim.printed.size() == 1 && is_cpef(sim.printed[0])));
         CHECK(sim.lobby.in_lobby());
         sim.command("join ABCDEF");
         CHECK(sim.sent.empty());
@@ -2007,7 +2054,7 @@ TEST_CASE("lobby: a room that ends on the server keeps live sessions until the l
     sim.advance(kHostReportOpenMs);
     sim.reply(err<HostReport>(Outcome::kDefinite, Failure::kRoomExpired));
     REQUIRE(sim.count_fail() == 1);
-    CHECK(sim.printed.back() == kCpefLine);
+    CHECK(is_cpef(sim.printed.back()));
     CHECK(sim.lobby.room_ended());
     CHECK_FALSE(sim.lobby.in_lobby());
     CHECK_FALSE(sim.lobby.host_reporting());
@@ -2040,7 +2087,7 @@ TEST_CASE("lobby: a session the tunnel could not open fails like CPEF for that p
         sim.player_polling();
         sim.advance(kGetPeersPollMs);
         sim.reply(peers({ready(kHostId, {cand("198.51.100.7", 5000)})}));
-        CHECK(sim.printed.back() == kCpefLine);
+        CHECK(is_cpef(sim.printed.back()));
         REQUIRE(sim.records.size() == 1);
         CHECK(sim.records[0].peer == kHostId);
         CHECK(sim.records[0].result == "CONTROL_PLANE_EXCHANGE_FAILED");
@@ -2056,7 +2103,7 @@ TEST_CASE("lobby: a session the tunnel could not open fails like CPEF for that p
         sim.host_settled();
         sim.advance(kHostReportOpenMs);
         sim.reply(report({ready_at(21, ip("10.100.0.3"), "Bob", 0)}));
-        CHECK(sim.printed.back() == kCpefLine);
+        CHECK(is_cpef(sim.printed.back()));
         REQUIRE(sim.records.size() == 1);
         CHECK(sim.records[0].role == LobbyRole::kHost);
         CHECK(sim.records[0].peer == 21u);

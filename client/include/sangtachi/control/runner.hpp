@@ -12,7 +12,7 @@
 // | StartStun | 기동 시 해석한 서버 목록으로 **새** StunClient 를 만들어 start 한다. 앞 객체는 타이머를 지우고 버린다 |
 // | CancelStun | 그 StunClient 의 타이머를 지우고 버린다 |
 // | ArmTimer / CancelTimer | 루프의 TimerSet 에 add_once / cancel |
-// | PrintLine | print 함수 (제품 경로는 platform::write_stdout_line) |
+// | PrintLine | print 함수 (제품 경로는 platform::write_stdout_line). redirected_only 면 print_redirected 함수. 비어 있으면 버린다 |
 // | GuideLine | print_guide 함수. 비어 있으면 버린다 (제품 경로는 표준 출력이 콘솔일 때만 둔다) |
 // | LogLine | emit |
 // | OpenSession | 터널의 create_session. 널이면 Lobby::on_session_open_failed. 만들었으면 그 쌍의 기록 줄을 맡는다(아래) |
@@ -137,6 +137,7 @@ struct RunnerDeps {
     network::StunSendFn send;                        // 루프의 소켓으로 보낸다
     PrintFn print;
     PrintFn print_guide;                             // 안내 줄 (architecture.md 3.5 로비 안내). 비어 있으면 버린다
+    PrintFn print_redirected;                        // FAIL 줄. 표준 출력이 리다이렉트됐을 때만 낸다 (3.5 표준 출력)
     ClockFn clock;
     network::StunRandomFn stun_random;               // 비워 두면 platform::random_bytes
     // 지금의 자기 서브넷 집합 (protocol.md 10.1). get_peers 와 host_report 의 상대 후보 위생에 넘긴다.

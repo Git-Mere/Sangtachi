@@ -198,15 +198,31 @@ enum class FailCode : std::uint8_t {
 
 // 8장의 코드 문자열 그대로.
 [[nodiscard]] std::string_view to_token(FailCode code) noexcept;
-// 8장 문장 표의 문장 그대로. 문장의 출처는 그 표다.
-[[nodiscard]] std::string_view fail_sentence(FailCode code) noexcept;
+
+// CONTROL_PLANE_EXCHANGE_FAILED 의 원인 가운데 사람에게 말할 수 있는 것 (architecture.md 8장 실패 문장 표). 서버가 알려 준
+// 오류 코드나 로비의 마감에서 정한다. 그 밖의 코드는 kNone 이다.
+enum class FailReason : std::uint8_t {
+    kNone,
+    kRoomNotFound,       // join_room 의 room_not_found
+    kRoomEnded,          // room_expired, 참가 뒤의 room_not_found, 호스트의 방이 서버에서 끝남
+    kRoomFull,
+    kNameTaken,
+    kRoomLocked,
+    kNotAccepted,        // 수락을 기다리던 플레이어의 get_peers 가 unauthorized. 호스트가 거절했거나 승인 창이 지났다
+    kHostTimeout,        // get_peers 폴링 마감
+    kServerUnreachable,  // 전송 오류, internal, unavailable
+    kRateLimited,
+};
+
+// 8장 실패 문장 표의 문장. peer 는 상대의 표시 이름이고 비면 이름 없는 문장이다.
+[[nodiscard]] std::string fail_sentence(FailCode code, FailReason reason, std::string_view peer);
 // 세션이 낸 실패 코드. 세 값이 8장의 이름 그대로 대응한다.
 [[nodiscard]] FailCode to_fail_code(peer::SessionFailure failure) noexcept;
 // `<상대>` 칸이 비었을 때의 값 (architecture.md 3.5).
 inline constexpr std::string_view kNoPeer = "-";
 // `FAIL <코드> <상대> <문장>`. 줄바꿈은 붙이지 않는다. peer 는 상대의 표시 이름이고 세션 전이거나 방
 // 전체의 실패면 `-` 다 (architecture.md 3.5 의 `<상대>` 표).
-[[nodiscard]] std::string fail_line(FailCode code, std::string_view peer = kNoPeer);
+[[nodiscard]] std::string fail_line(FailCode code, FailReason reason, std::string_view peer = kNoPeer);
 // `ROOM <room_id>`. 줄바꿈은 붙이지 않는다.
 [[nodiscard]] std::string room_line(std::string_view room_id);
 
@@ -279,6 +295,9 @@ struct CancelTimer {
 
 struct PrintLine {
     std::string text;  // 줄바꿈 없음
+    // 표준 출력이 리다이렉트됐을 때만 나간다. FAIL 줄이다. 콘솔에는 같은 실패를 안내 줄의 문장으로 낸다
+    // (architecture.md 3.5 표준 출력).
+    bool redirected_only = false;
 };
 
 // 사람에게 보이는 안내 한 줄 (architecture.md 3.5 로비 안내). `ROOM`, `FAIL` 줄과 달리 기계가 읽는 계약이
@@ -409,9 +428,10 @@ struct JoinRequest {
 // 마감까지 남은 초. 올림이고 마감이 지났으면 0 이다. 승인 창의 남은 초를 콘솔과 GUI 가 같이 센다.
 [[nodiscard]] std::uint64_t seconds_left(Millis deadline_ms, Millis now_ms) noexcept;
 
-// 마지막으로 낸 FAIL 줄의 코드와 <상대>. 줄은 fail_line(code, peer) 와 같다.
+// 마지막으로 낸 FAIL 줄의 코드, 원인, <상대>. 줄은 fail_line(code, reason, peer) 와 같다.
 struct LastFail {
     FailCode code = FailCode::kControlPlaneExchangeFailed;
+    FailReason reason = FailReason::kNone;
     std::string peer;  // 비면 `-` 다 (fail_line)
 };
 
@@ -531,10 +551,11 @@ private:
     void send_or_defer_request(Batch& out);
     void send_host_report(Batch& out);
     void run_due(Batch& out);
-    void retry_or_fail(Batch& out);
-    void fail(Batch& out, FailCode code);
-    // FAIL 줄을 내고 fail_count, last_fail 에 적는다. FAIL 줄은 모두 여기로 낸다.
-    void print_fail(Batch& out, FailCode code, std::string_view peer = kNoPeer);
+    // 일시 오류의 재시도. 횟수를 다 쓰면 그 오류의 원인으로 실패한다.
+    void retry_or_fail(Batch& out, Failure failure);
+    void fail(Batch& out, FailCode code, FailReason reason = FailReason::kNone);
+    // FAIL 줄과 같은 실패의 안내 줄을 내고 fail_count, last_fail 에 적는다. FAIL 줄은 모두 여기로 낸다.
+    void print_fail(Batch& out, FailCode code, FailReason reason, std::string_view peer = kNoPeer);
     // 세션 없이 끝나는 시도면 수립 줄을 낸다 (위 "기록 줄").
     void record_unfinished(Batch& out, std::string_view result);
     void end_attempt(Batch& out, std::string_view reason, bool leave_room = true);

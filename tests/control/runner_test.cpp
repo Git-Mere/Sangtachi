@@ -100,6 +100,7 @@ struct Rig {
     std::vector<ControlRequest> submitted;
     std::vector<Sent> sent;
     std::vector<std::string> printed;
+    std::vector<std::string> redirected;
     // 실행기가 해석 때 읽는 자기 서브넷 집합 (RunnerDeps::own_subnets). 시험이 바꿔 넣는다.
     sangtachi::peer::OwnSubnets own_subnets;
     // 터널. 세션의 송신은 tunnel_sent 에 모은다.
@@ -149,6 +150,8 @@ struct Rig {
             return true;
         };
         deps.print = [this](std::string_view line) { printed.emplace_back(line); };
+        // FAIL 줄은 리다이렉트된 표준 출력에만 나간다 (architecture.md 3.5 표준 출력). 따로 모아 그 길을 본다.
+        deps.print_redirected = [this](std::string_view line) { redirected.emplace_back(line); };
         deps.clock = [this] { return now; };
         deps.own_subnets = [this]() -> const sangtachi::peer::OwnSubnets& { return own_subnets; };
         deps.candidate_sources = std::move(sources);
@@ -204,8 +207,9 @@ struct Rig {
         runner->on_response(r);
     }
 
+    // ROOM 줄은 printed, FAIL 줄은 redirected 에 있다.
     bool printed_starts_with(std::string_view prefix) const {
-        for (const auto& line : printed) {
+        for (const auto& line : prefix.starts_with("FAIL ") ? redirected : printed) {
             if (line.rfind(prefix, 0) == 0) {
                 return true;
             }
@@ -320,8 +324,9 @@ TEST_CASE("control_runner: a full request queue ends the attempt with one FAIL l
 
     REQUIRE(rig.submitted.empty());
     REQUIRE(rig.counters.value(Counter::ControlQueueDropped) == 1);
-    REQUIRE(rig.printed.size() == 1);
-    REQUIRE(rig.printed[0].rfind("FAIL CONTROL_PLANE_EXCHANGE_FAILED ", 0) == 0);
+    REQUIRE(rig.printed.empty());
+    REQUIRE(rig.redirected.size() == 1);
+    REQUIRE(rig.redirected[0].rfind("FAIL CONTROL_PLANE_EXCHANGE_FAILED ", 0) == 0);
     REQUIRE(rig.runner->lobby().in_lobby());
 }
 
@@ -465,7 +470,7 @@ TEST_CASE("control_runner: host_report is interpreted with the echoed self peer 
     rig.reply(Op::kHostReport, respond(self_in_peers), rig.submitted.back().self_peer_id);
 
     std::size_t fails = 0;
-    for (const auto& line : rig.printed) {
+    for (const auto& line : rig.redirected) {
         if (line.rfind("FAIL CONTROL_PLANE_EXCHANGE_FAILED ", 0) == 0) {
             ++fails;
         }

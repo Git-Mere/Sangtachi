@@ -24,22 +24,66 @@ std::string_view to_token(FailCode code) noexcept {
     return "CONTROL_PLANE_EXCHANGE_FAILED";
 }
 
-// architecture.md 8장 실패 진단의 문장 표. 그 표가 출처다. 여기를 고치지 말고 그 표를 고친다.
-std::string_view fail_sentence(FailCode code) noexcept {
+// architecture.md 8장 실패 문장 표. 그 표가 출처다. 여기를 고치지 말고 그 표를 고친다.
+std::string fail_sentence(FailCode code, FailReason reason, std::string_view peer) {
+    if (peer == kNoPeer) {
+        peer = {};
+    }
+    const std::string with = peer.empty() ? std::string() : " " + std::string(peer);
     switch (code) {
         case FailCode::kStunDiscoveryFailed:
-            return "Could not find this computer's internet address. Check the network connection and try again.";
+            return "Could not find this computer's internet address. Check the network.";
         case FailCode::kControlPlaneExchangeFailed:
-            return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you.";
+            break;
         case FailCode::kHolePunchTimeout:
-            return "Could not make a direct connection to the other player. Try again with one of you on a different network.";
+            return peer.empty() ? "Could not connect directly." : "Could not connect directly to" + with + ".";
         case FailCode::kPeerHandshakeFailed:
-            return "The connection opened in one direction only. Check the firewall settings and try again.";
+            return "Connection" + (peer.empty() ? std::string() : " to" + with) +
+                   " opened one way only. Check the firewall.";
         case FailCode::kTunnelDropped:
-            return "The connection to the other player was lost. They may have left, or the network is unstable.";
+            return "Connection" + (peer.empty() ? std::string() : " to" + with) + " was lost.";
     }
-    return "Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you.";
+    switch (reason) {
+        case FailReason::kRoomNotFound:      return "Room not found.";
+        case FailReason::kRoomEnded:         return "This room has ended.";
+        case FailReason::kRoomFull:          return "Room is full.";
+        case FailReason::kNameTaken:         return "Name already taken in this room.";
+        case FailReason::kRoomLocked:        return "Room is locked.";
+        case FailReason::kNotAccepted:       return "The host did not accept you.";
+        case FailReason::kHostTimeout:       return "Timed out waiting for the host.";
+        case FailReason::kServerUnreachable: return "Could not reach the server.";
+        case FailReason::kRateLimited:       return "Too many tries. Wait a moment.";
+        case FailReason::kNone:              break;
+    }
+    return "Could not exchange room information.";
 }
+
+namespace {
+
+// 제어 평면 오류에서 사람에게 말할 원인 (architecture.md 8장 실패 문장 표). op 는 그 오류를 받은 연산이다.
+FailReason reason_of(Failure failure, http::Op op) noexcept {
+    switch (failure) {
+        case Failure::kRoomNotFound:
+            return op == http::Op::kJoinRoom ? FailReason::kRoomNotFound : FailReason::kRoomEnded;
+        case Failure::kRoomExpired: return FailReason::kRoomEnded;
+        case Failure::kRoomFull:    return FailReason::kRoomFull;
+        case Failure::kNameTaken:   return FailReason::kNameTaken;
+        case Failure::kRoomLocked:  return FailReason::kRoomLocked;
+        case Failure::kUnauthorized:
+            // 수락 전의 플레이어를 서버가 지우는 것은 호스트의 거절뿐이다. 사람의 거절이든 승인 창이 지난 것이든
+            // 같다 (control_plane.md 4.6 수락과 거절).
+            return op == http::Op::kGetPeers ? FailReason::kNotAccepted : FailReason::kNone;
+        case Failure::kRateLimited: return FailReason::kRateLimited;
+        case Failure::kTransport:
+        case Failure::kInternal:
+        case Failure::kUnavailable:
+            return FailReason::kServerUnreachable;
+        default:
+            return FailReason::kNone;
+    }
+}
+
+}  // namespace
 
 FailCode to_fail_code(peer::SessionFailure failure) noexcept {
     switch (failure) {
@@ -50,14 +94,14 @@ FailCode to_fail_code(peer::SessionFailure failure) noexcept {
     return FailCode::kTunnelDropped;
 }
 
-std::string fail_line(FailCode code, std::string_view peer) {
+std::string fail_line(FailCode code, FailReason reason, std::string_view peer) {
     std::string line = "FAIL ";
     line.append(to_token(code));
     line.push_back(' ');
     // 칸은 늘 있다. 이름이 비면 `-` 다. 이름은 2.7 형식을 지난 값이라 공백이 없다 (architecture.md 3.5).
     line.append(peer.empty() ? kNoPeer : peer);
     line.push_back(' ');
-    line.append(fail_sentence(code));
+    line.append(fail_sentence(code, reason, peer));
     return line;
 }
 
@@ -691,22 +735,22 @@ void Lobby::run_due(Batch& out) {
     }
 }
 
-void Lobby::retry_or_fail(Batch& out) {
+void Lobby::retry_or_fail(Batch& out, Failure failure) {
     if (tries_ < kMaxTries) {
         arm(out, kRetryTimer, retry_delay_ ? retry_delay_() : kRetryIntervalMs);
         return;
     }
-    fail(out, FailCode::kControlPlaneExchangeFailed);
+    fail(out, FailCode::kControlPlaneExchangeFailed, reason_of(failure, request_op_));
 }
 
-void Lobby::fail(Batch& out, FailCode code) {
+void Lobby::fail(Batch& out, FailCode code, FailReason reason) {
     if (role_ == LobbyRole::kHost && stage_ == LobbyStage::kSettled) {
         // 방을 세운 호스트의 제어 평면 실패는 시도가 아니라 방의 일이다 (control_plane.md 4.6 오류 표,
         // concurrency.md 7장 로비 "호스트는 방을 세우기 전만").
         end_room(out);
         return;
     }
-    print_fail(out, code);
+    print_fail(out, code, reason);
     if (code != FailCode::kStunDiscoveryFailed) {
         // STUN 실패의 session.failed 는 StunClient 가 이미 냈다 (network/stun_client.hpp).
         std::vector<LogField> fields;
@@ -717,10 +761,11 @@ void Lobby::fail(Batch& out, FailCode code) {
     end_attempt(out, "failed");
 }
 
-void Lobby::print_fail(Batch& out, FailCode code, std::string_view peer) {
-    out.push(PrintLine{fail_line(code, peer)});
+void Lobby::print_fail(Batch& out, FailCode code, FailReason reason, std::string_view peer) {
+    out.push(PrintLine{fail_line(code, reason, peer), true});
+    out.push(GuideLine{"  " + fail_sentence(code, reason, peer)});
     ++fail_count_;
-    last_fail_ = LastFail{code, std::string(peer)};
+    last_fail_ = LastFail{code, reason, std::string(peer)};
 }
 
 void Lobby::record_unfinished(Batch& out, std::string_view result) {
@@ -748,7 +793,7 @@ void Lobby::end_room(Batch& out) {
         return;
     }
     room_ended_ = true;
-    print_fail(out, FailCode::kControlPlaneExchangeFailed);
+    print_fail(out, FailCode::kControlPlaneExchangeFailed, FailReason::kRoomEnded);
     {
         std::vector<LogField> fields;
         fields.push_back(field("code", to_token(FailCode::kControlPlaneExchangeFailed)));
@@ -923,11 +968,11 @@ LobbyActions Lobby::on_reply(const ControlReply& reply) {
 
 void Lobby::on_issued(Batch& out, const Reply<Issued>& reply) {
     if (reply.outcome == Outcome::kTransient) {
-        retry_or_fail(out);
+        retry_or_fail(out, reply.failure);
         return;
     }
     if (reply.outcome != Outcome::kSuccess || !reply.value) {
-        fail(out, FailCode::kControlPlaneExchangeFailed);
+        fail(out, FailCode::kControlPlaneExchangeFailed, reason_of(reply.failure, request_op_));
         return;
     }
     const Issued& issued = *reply.value;
@@ -1003,11 +1048,11 @@ LobbyActions Lobby::on_stun_done(bool ok, std::span<const network::StunMapping> 
 
 void Lobby::on_registered(Batch& out, const Reply<Registered>& reply) {
     if (reply.outcome == Outcome::kTransient) {
-        retry_or_fail(out);
+        retry_or_fail(out, reply.failure);
         return;
     }
     if (reply.outcome != Outcome::kSuccess || !reply.value) {
-        fail(out, FailCode::kControlPlaneExchangeFailed);
+        fail(out, FailCode::kControlPlaneExchangeFailed, reason_of(reply.failure, http::Op::kRegisterCandidate));
         return;
     }
     if (reply.value->rejected != 0) {
@@ -1038,7 +1083,7 @@ void Lobby::on_peers(Batch& out, const Reply<Peers>& reply) {
         return;
     }
     if (reply.outcome != Outcome::kSuccess || !reply.value) {
-        fail(out, FailCode::kControlPlaneExchangeFailed);
+        fail(out, FailCode::kControlPlaneExchangeFailed, reason_of(reply.failure, http::Op::kGetPeers));
         return;
     }
     // 길이는 on_reply 가 이미 1 로 확인했다 (as_player_reply).
@@ -1061,7 +1106,7 @@ void Lobby::on_peers(Batch& out, const Reply<Peers>& reply) {
 void Lobby::on_host_report(Batch& out, const Reply<HostReport>& reply, const Pending& pending) {
     if (host_report_action(reply) == HostReportAction::kStop) {
         // 4.6 오류 표의 첫 행. 방을 세운 뒤면 end_room, 그 전이면 시도의 실패다 (fail 머리).
-        fail(out, FailCode::kControlPlaneExchangeFailed);
+        fail(out, FailCode::kControlPlaneExchangeFailed, reason_of(reply.failure, http::Op::kHostReport));
         return;
     }
     if (reply.outcome != Outcome::kSuccess || !reply.value) {
@@ -1199,7 +1244,7 @@ void Lobby::close_pair(Batch& out, std::uint32_t peer_id, std::optional<FailCode
     it->second.active = false;
     disarm(out, punch_timer(peer_id));
     if (failure) {
-        print_fail(out, *failure, it->second.name);
+        print_fail(out, *failure, FailReason::kNone, it->second.name);
     }
     if (role_ == LobbyRole::kPlayer) {
         // 플레이어는 실패면 FAIL 뒤, CLOSED 면 그대로 로비로 간다 (concurrency.md 7장 로비).
@@ -1292,7 +1337,7 @@ LobbyActions Lobby::on_timer(std::string_view name) {
     } else if (name == kDeadlineTimer) {
         if (stage_ == LobbyStage::kPolling) {
             // 미결 get_peers 가 있어도 지금 끝낸다. 그 응답은 버린다 (concurrency.md 8장).
-            fail(out, FailCode::kControlPlaneExchangeFailed);
+            fail(out, FailCode::kControlPlaneExchangeFailed, FailReason::kHostTimeout);
         }
     } else if (name == kHostReportTimer) {
         if (reporting_) {

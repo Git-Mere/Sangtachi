@@ -258,6 +258,7 @@ sangtachi::ui::ScreenState screen_state(const sangtachi::control::Lobby& lobby,
     }
     s.fail_seq = lobby.fail_count();
     s.fail_code = lobby.last_fail().code;
+    s.fail_reason = lobby.last_fail().reason;
     s.fail_peer.assign(lobby.last_fail().peer);
     return s;
 }
@@ -447,6 +448,7 @@ int run_client(const sangtachi::Args& args, sangtachi::Counters& counters,
     };
     deps.print = [&ui](std::string_view line) { ui.print_line(line); };
     deps.print_guide = [&ui](std::string_view line) { ui.guide_line(line); };
+    deps.print_redirected = [&ui](std::string_view line) { ui.redirected_line(line); };
     deps.clock = [] { return now_ms(); };
     // 받은 후보 위생의 자기 서브넷 행 (protocol.md 10.1). 집합은 루프가 소유한다 (concurrency.md 5장).
     deps.own_subnets = [&loop]() -> const sangtachi::peer::OwnSubnets& { return loop.own_subnets(); };

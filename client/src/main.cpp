@@ -24,8 +24,8 @@ namespace {
 class ConsoleUi final : public sangtachi::ClientUi {
 public:
     // 안내 줄과 입력 자리 표시는 사람에게만 보인다 (architecture.md 3.5 로비 안내). 표준 출력이 리다이렉트되면
-    // 내지 않는다. 그 출력을 읽는 것은 스크립트이고, 스크립트는 ROOM 과 FAIL 줄만 읽는다. 콘솔이면 ROOM 과 FAIL
-    // 줄도 입력 자리 표시를 거친다.
+    // 내지 않는다. 그 출력을 읽는 것은 스크립트이고, 스크립트는 ROOM 과 FAIL 줄만 읽는다. FAIL 줄은 그때만 낸다.
+    // 콘솔이면 ROOM 줄도 입력 자리 표시를 거친다.
     ConsoleUi()
         : guide_visible_(sangtachi::platform::is_console(sangtachi::platform::stdout_handle())),
           prompt_(std::make_shared<sangtachi::ConsolePrompt>([](std::string_view text, bool newline) {
@@ -86,6 +86,13 @@ public:
     void guide_line(std::string_view line) override {
         if (guide_visible_) {
             prompt_->line(line);
+        }
+    }
+
+    // FAIL 줄은 스크립트가 읽는다. 콘솔에는 같은 실패를 안내 줄의 문장으로 낸다 (architecture.md 3.5 표준 출력).
+    void redirected_line(std::string_view line) override {
+        if (!guide_visible_) {
+            (void)sangtachi::platform::write_stdout_line(line);
         }
     }
 

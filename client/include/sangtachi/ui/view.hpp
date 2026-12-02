@@ -90,6 +90,7 @@ struct ScreenState {
     std::array<RequestSlot, protocol::kMaxPeers - 1> requests{};
     std::uint32_t fail_seq = 0;  // 낸 FAIL 줄의 수. 0 이면 실패 줄이 없다
     control::FailCode fail_code = control::FailCode::kControlPlaneExchangeFailed;
+    control::FailReason fail_reason = control::FailReason::kNone;
     FixedText<protocol::kMaxNameLen> fail_peer;  // 비면 `-`
     FixedText<512> error_line;  // 대화 상자의 ERROR 줄
     FixedText<64> log_name;     // 대화 상자의 로그 파일 이름
@@ -179,7 +180,7 @@ struct Controls {
 // 단계의 상태 줄. `Loading...`, `Closing...` 이고, 플레이어가 호스트의 수락을 기다리면 그 사실과 방 코드다. 그 밖은 비었다.
 [[nodiscard]] std::string phase_text(const ScreenState& state);
 
-// 마지막 실패 줄 (architecture.md 3.5 의 FAIL 줄 형식). 실패가 없었으면 값이 없다.
+// 마지막 실패의 문장 (architecture.md 8장 실패 문장 표). 코드는 보이지 않는다. 실패가 없었으면 값이 없다.
 [[nodiscard]] std::optional<std::string> fail_text(const ScreenState& state);
 
 // 그 실패 줄을 새로 보여야 하나. shown_seq 는 `[gui]` 가 마지막으로 보인 번호(없으면 0)다.

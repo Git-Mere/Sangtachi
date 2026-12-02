@@ -352,8 +352,9 @@ void ControlRunner::execute(LobbyAction& action) {
             } else if constexpr (std::is_same_v<T, CancelTimer>) {
                 (void)timers_.cancel(a.name);
             } else if constexpr (std::is_same_v<T, PrintLine>) {
-                if (deps_.print) {
-                    deps_.print(a.text);
+                const PrintFn& print = a.redirected_only ? deps_.print_redirected : deps_.print;
+                if (print) {
+                    print(a.text);
                 }
             } else if constexpr (std::is_same_v<T, GuideLine>) {
                 if (deps_.print_guide) {

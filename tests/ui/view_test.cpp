@@ -313,19 +313,18 @@ TEST_CASE("view: phase text and own virtual IP", "[ui][view]") {
     CHECK(own_virtual_ip_text(in_room(kHostId)) == "10.100.0.1");
 }
 
-TEST_CASE("view: fail text is the FAIL line with code, peer and sentence", "[ui][view]") {
+TEST_CASE("view: fail text is only the sentence, without the code", "[ui][view]") {
+    // architecture.md 3.5 GUI 표: 상태 줄은 8장 실패 문장만 보인다. 코드는 기록에만 남는다.
     ScreenState s = ready_lobby();
     CHECK_FALSE(fail_text(s).has_value());
     s.fail_seq = 1;
     s.fail_code = FailCode::kHolePunchTimeout;
     s.fail_peer.assign("Bob");
-    CHECK(fail_text(s) ==
-          "FAIL HOLE_PUNCH_TIMEOUT Bob " + std::string(sangtachi::control::fail_sentence(FailCode::kHolePunchTimeout)));
-    // 상대가 없으면 `-` (architecture.md 3.5)
+    CHECK(fail_text(s) == "Could not connect directly to Bob.");
     s.fail_code = FailCode::kControlPlaneExchangeFailed;
+    s.fail_reason = sangtachi::control::FailReason::kRoomNotFound;
     s.fail_peer.assign("");
-    CHECK(fail_text(s) == sangtachi::control::fail_line(FailCode::kControlPlaneExchangeFailed));
-    CHECK(fail_text(s)->starts_with("FAIL CONTROL_PLANE_EXCHANGE_FAILED - Could not exchange"));
+    CHECK(fail_text(s) == "Room not found.");
 }
 
 TEST_CASE("view: a fail line shows again only when its number changed", "[ui][view]") {

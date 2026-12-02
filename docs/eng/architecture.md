@@ -490,9 +490,10 @@ error log (chapter 9).
 > **Why.** If the log file becomes the list of room codes, reading the log is room hijacking.
 > Standard output is the screen a human watches, and not redirecting it is the default.
 
-**Failures also go to standard output.** The failure code of [`spec.md`](spec.md) FR-13 and a
-human-readable sentence go out together on one line. Chapter 8 Failure Diagnosis owns the code,
-and the sentence is in that table too.
+**Failures also go to standard output.** When standard output is redirected, the failure code of [`spec.md`](spec.md) FR-13 and a
+human-readable sentence go out together on one line. Chapter 8 Failure Diagnosis owns the code, and the sentence is in the chapter 8
+failure sentence table. **When standard output is a console, no `FAIL` line goes out and only that sentence goes out as a guide line**
+(Lobby guide below).
 
 ```text
 ROOM <room_id>
@@ -603,6 +604,7 @@ carries only `ROOM` and `FAIL` lines, as before.
 | When a join request first appears (host) | That name, the `approve`/`reject` commands to answer it, and the length of the approval window |
 | When the approval window passes and the host rejects (host) | That name |
 | After a `ROOM` line | What to do next and the own virtual IP. For a player, what to do next is to wait for the host to accept |
+| On a failure | The sentence of the chapter 8 failure sentence table. It replaces the `FAIL` line |
 | When a session enters `CONNECTED` | That counterpart's name |
 | When the name was changed with `name` | The changed name |
 | When a lobby command was not accepted | One line per reason. The `WARN` line above still stays in the log |
@@ -615,7 +617,7 @@ carries only `ROOM` and `FAIL` lines, as before.
 - **The wording of the guides is not a contract.** Tests do not judge by the wording. The wording lives in the code (`client/src/control/lobby.cpp`)
 
 **Input prompt.** When standard output is a console, `> ` is shown while waiting for input. Every
-standard output line, `ROOM` and `FAIL` included, starts with a single CR that overwrites the
+standard output line, `ROOM` included, starts with a single CR that overwrites the
 `> ` being shown, and `> ` is shown again after the line. It is shown again after a command with
 no output as well. It is erased before exiting. Neither CR nor `> ` is written to a redirected
 standard output.
@@ -688,7 +690,7 @@ the same commands ([`concurrency.md`](concurrency.md) chapter 1 Threads).
 | `quit` | Closing the window. It does not ask for confirmation |
 | `help`, `counters` | None |
 | `ROOM` line | The room code display and a copy button |
-| `FAIL` line | The status line inside the window. It shows the failure code, `<counterpart>`, and the chapter 8 sentence |
+| `FAIL` line | The status line inside the window. It shows only the sentence of the chapter 8 failure sentence table. The code is not shown |
 | Lobby guide and room guide | The window state. In a room it shows the room code, the name, and the own virtual IP. While a player waits for the host to accept, the status line says so with the room code. That wait is while it polls `get_peers` (`control_plane.md` 8.4) |
 | `Loading...` | Shows `Loading...` and disables the buttons until preparation finishes |
 | The startup failure window | A dialog. It shows the `ERROR` line and the log file name, and closing it ends the process. The same applies when the process ends without a human closing it (`concurrency.md` chapter 7 Shutdown in the GUI Build) |
@@ -1091,20 +1093,40 @@ is not accepted as a record.
 | `PEER_HANDSHAKE_FAILED` | Handshake | **Only one of the two set** at the punch deadline |
 | `TUNNEL_DROPPED` | Maintenance | No remote packet received for the idle timeout after establishment |
 
-**This table owns the sentence a person sees.** The rule that the code and the sentence go out
-together is in the standard output part of 3.5 Startup Inputs, and the GUI uses the same
-sentence ([`spec.md`](spec.md) FR-15). The sentences are in English (3.5 Lobby guide).
+**The failure sentence table below owns the sentence a person sees.** The code is not shown to people. It is only in the records,
+the log, telemetry, and the `FAIL` line of redirected standard output. Where the sentence goes is set by the standard output part of 3.5
+Startup Inputs and the GUI table. The sentences are in English (3.5 Lobby guide).
 
-| Code | Human-readable sentence |
-|------|------------------|
-| `STUN_DISCOVERY_FAILED` | Could not find this computer's internet address. Check the network connection and try again. |
-| `CONTROL_PLANE_EXCHANGE_FAILED` | Could not exchange room information. Check that the room code is right and the room is still open, then try again. If someone in the room already has your name, use another name. The host may also have locked the room or not accepted you. |
-| `HOLE_PUNCH_TIMEOUT` | Could not make a direct connection to the other player. Try again with one of you on a different network. |
-| `PEER_HANDSHAKE_FAILED` | The connection opened in one direction only. Check the firewall settings and try again. |
-| `TUNNEL_DROPPED` | The connection to the other player was lost. They may have left, or the network is unstable. |
+**Failure sentence table.** `CONTROL_PLANE_EXCHANGE_FAILED` splits its sentence by cause. The cause is the control plane error code the
+client received ([`control_plane.md`](control_plane.md) 4.1) and the operation that received it, or a lobby deadline. `<counterpart>` is the
+value of the `<counterpart>` table in 3.5, and when it is `-` the sentence carries no name.
 
-**The sentence says what to do next.** It does not assert a cause. The decision basis above is
-what we observed, and that observation is not itself the cause.
+| Code | Cause | Human-readable sentence |
+|------|------|------------------|
+| `STUN_DISCOVERY_FAILED` | | Could not find this computer's internet address. Check the network. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_not_found` from `join_room` | Room not found. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_expired`. `room_not_found` from another operation. A settled host's room ended on the server (first row of the `control_plane.md` 4.6 error table) | This room has ended. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_full` | Room is full. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `name_taken` | Name already taken in this room. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `room_locked` | Room is locked. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `unauthorized` from `get_peers` | The host did not accept you. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `get_peers` polling deadline | Timed out waiting for the host. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | Transport error, `internal`, `unavailable` | Could not reach the server. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | `rate_limited` | Too many tries. Wait a moment. |
+| `CONTROL_PLANE_EXCHANGE_FAILED` | Anything else | Could not exchange room information. |
+| `HOLE_PUNCH_TIMEOUT` | | Could not connect directly to `<counterpart>`. |
+| `PEER_HANDSHAKE_FAILED` | | Connection to `<counterpart>` opened one way only. Check the firewall. |
+| `TUNNEL_DROPPED` | | Connection to `<counterpart>` was lost. |
+
+**A cause the server reported is stated as is.** A failure that has only our observation does not assert a cause and says what to do
+next. The decision basis table is what we observed, and that observation is not itself the cause.
+
+- A waiting player's `get_peers` getting `unauthorized` means the host rejected it or the approval window passed. Both are the same
+  rejection on the server, so the player cannot tell them apart (`control_plane.md` 4.6 Accept and reject). So one sentence covers both
+- When the host responds, the approval window ends before the player's deadline and arrives as a rejection (`protocol.md` chapter 11
+  Approval window). So the `get_peers` polling deadline is usually a host that does not respond
+
+The decision and the rejected alternatives are [ADR 0049](decisions/0049-failures-show-a-cause-sentence-without-the-code.md).
 
 **Only the code stays in the log.** The chapter 9 log contract does not carry the sentence. The
 sentence goes out only on the paths a person sees.
@@ -1439,7 +1461,7 @@ to is this log.** The local record file is a Phase 4 deliverable and does not ex
 | Destination | The log file and standard error (stderr). "Log file" below splits the share of the two. One line is one write call, so it is not trapped in buffering and the line just before a crash survives |
 | Levels | Three: `INFO`, `WARN`, `ERROR`. No finer split |
 | Unit | One event per line. **A value carries no space and no control character.** Both become a single underscore. No escape notation and no quoting |
-| Failure notation | The chapter 8 failure code strings **as is**. Not translated or reworded. This rule applies to the log only. The sentence a person sees is owned by the sentence table in chapter 8 and carried by the `FAIL` line of 3.5 Startup Inputs |
+| Failure notation | The chapter 8 failure code strings **as is**. Not translated or reworded. This rule applies to the log only. The sentence a person sees is owned by the chapter 8 failure sentence table and carried by the `FAIL` line of 3.5 Startup Inputs, the guide line, and the GUI status line |
 
 **Log file.** One per process under `logs\` in the executable's folder. Its name is the same as
 the local record file of the same process. How the path is obtained, creating the folder, the

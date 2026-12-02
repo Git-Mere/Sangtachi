@@ -108,13 +108,14 @@
 | `platform/console_ctrl` | 콘솔 제어 신호를 받아 종료 이벤트를 신호하고 정리 완료를 기다린다 (`concurrency.md` 7장) | Win32 |
 | `platform/record_file` | 실행 파일 폴더 아래 `records` 폴더와 기록 파일을 만들고, 줄 하나를 쓰기 호출 하나로 쓴다. UTC 벽시계와 PID (9장 로컬 기록 파일) | Win32 |
 | `control/channel` | `[control]` 스레드와 요청·응답 두 큐, 스레드가 시작할 때 한 번 하는 DNS 해석 (`concurrency.md` 8장 `[control]` 스레드) | 없음 |
-| `control/exchange` | 요청 한 건을 새 TCP 연결로 주고받는다. 블로킹이라 `[control]` 과 `[telemetry]` 스레드만 부른다 | 없음 |
+| `control/exchange` | 요청 한 건을 새 TCP 연결 위의 TLS 로 주고받는다. 블로킹이라 `[control]` 과 `[telemetry]` 스레드만 부른다 | 없음 |
+| `control/tls` | TLS 1.3 클라이언트와 고정값 확인([`control_plane.md`](control_plane.md) 3.6 TLS). 메모리 BIO 로 바이트만 바꾸고 소켓은 `platform/tcp` 가 쥔다 | OpenSSL |
 | `control/http` | HTTP 부분집합의 요청 바이트와 응답 판정. 순수 코드다 ([`control_plane.md`](control_plane.md) 3.3, 3.5) | 없음 |
 | `control/json` | 제어 평면 본문의 최소 JSON. 순수 코드다 | 없음 |
 | `control/ops` | 연산 다섯의 요청 본문과 결과 분류 (`control_plane.md` 4장, 8.3). 순수 코드다 | 없음 |
 | `control/lobby` | 로비와 시도의 상태 기계. 사건을 받아 할 일의 목록을 돌려주는 순수 코드다 | 없음 |
 | `control/runner` | `control/lobby` 가 돌려준 할 일을 `[loop]` 위에서 한다 | 없음 |
-| `platform/tcp` | 제어 평면과 텔레메트리 업로드의 TCP 연결 하나. 연결과 송수신의 시간 제한, 중단 이벤트 확인 (`control_plane.md` 8.2) | Winsock2 |
+| `platform/tcp` | 제어 평면과 텔레메트리 업로드의 TCP 연결 하나. 연결과 송수신의 시간 제한, 중단 이벤트 확인 (`control_plane.md` 8.2). TLS 를 모른다 | Winsock2 |
 | `platform/stdout` | 표준 출력 한 줄. 3.5 의 `ROOM`, `FAIL` 줄을 낸다 | Win32 |
 
 **외부 의존 열은 Windows 구현의 것이다.** Linux 콘솔 클라이언트는 `platform/` 아래 원본만 다르고 그 의존은 POSIX 와 Linux 커널 API 다. 배치는 10장 목표 구조, 결정은 [ADR 0035](decisions/0035-linux-콘솔-클라이언트.md) 가 갖는다.
@@ -221,7 +222,7 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 
 #### 입력 상한
 
-요청 형식과 시간 제한은 [`control_plane.md`](control_plane.md) 3.3 HTTP 부분집합과 3.4 서버 쪽 시간 제한을 그대로 쓴다. 경로는
+요청 형식, TLS, 시간 제한은 [`control_plane.md`](control_plane.md) 3.3 HTTP 부분집합, 3.6 TLS, 3.4 서버 쪽 시간 제한을 그대로 쓴다. 경로는
 `/v1/report` 하나다. 응답과 오류는 같은 문서 4.1 공통 봉투이고 오류 코드는 `bad_request`, `too_large`, `rate_limited`,
 `internal`, `unavailable` 과 3.3 의 파싱 오류다. 다른 값은 아래 표다.
 
@@ -233,7 +234,7 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 | `RATE_LIMIT_REFILL_PER_MIN` | 54 | 연속형 보충. 약 1.1초마다 1개 |
 | `MAX_RATE_ENTRIES` | 4096 | 출발지 표 상한. 찼을 때의 처리는 `control_plane.md` 6.4 속도 제한과 같다 |
 | `GLOBAL_RATE_PER_S` | 5 | 서버 전체 초당 요청. 넘으면 `unavailable`. 아래 표 밑의 규칙으로 센다 |
-| `MAX_INFLIGHT` | 32 | 처리 중 연결. 넘으면 `unavailable` |
+| `MAX_INFLIGHT` | 32 | 처리 중 연결. 넘으면 응답 없이 끊는다(`control_plane.md` 7.2) |
 
 - 출발지 예산을 보는 자리는 제어 서버와 같다. 요청을 파싱한 뒤, 저장소를 읽기 전이다(`control_plane.md` 6.4 속도 제한)
 - 전체 상한은 파싱과 출발지 예산 검사를 지난 요청만 센다. 그 뒤, 레코드 검사와 저장소 앞에서 본다
@@ -348,15 +349,16 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 | `server.started` | `bind`, `port`. 리슨이 성공한 뒤 한 번 낸다 |
 | `counter` | `name`, `value` |
 
-카운터는 아래 여섯이다. 내는 때는 제어 서버와 같다. 종료 시와 60초마다 전량을 내고 값이 0 인 것도 낸다.
+카운터는 아래 일곱이다. 내는 때는 제어 서버와 같다. 종료 시와 60초마다 전량을 내고 값이 0 인 것도 낸다.
 
 | 카운터 | 뜻 |
 |--------|-----|
 | `http_read_timeout` | `control_plane.md` 3.4 서버 쪽 시간 제한과 같다 |
+| `tls_error` | TLS 핸드셰이크가 실패한 연결. `control_plane.md` 3.4 서버 쪽 시간 제한과 같다 |
 | `internal_error` | 처리 중 예외가 나 `internal` 로 답한 요청. 저장 실패가 여기에 든다 |
 | `rate_limited` | 출발지 예산을 넘어 `rate_limited` 로 답한 요청 |
 | `rate_table_full` | 출발지 표가 차서 새 출발지를 제한 없이 통과시킨 횟수(`control_plane.md` 6.4) |
-| `unavailable` | `MAX_INFLIGHT` 로 거절한 연결(`control_plane.md` 7.2)과 `GLOBAL_RATE_PER_S` 로 거절한 요청을 합쳐 센다 |
+| `unavailable` | `MAX_INFLIGHT` 로 응답 없이 끊은 연결(`control_plane.md` 7.2)과 `GLOBAL_RATE_PER_S` 로 거절한 요청을 합쳐 센다 |
 | `metrics_put_error` | 실패한 CloudWatch 요청(위 CloudWatch 지표) |
 
 ---
@@ -365,7 +367,7 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 
 클라이언트가 기동 시 받는 값과 전달 방식이다. **Phase 1~5 는 CLI 인자만 쓴다.** 설정 파일은 두지 않는다. 값이 적고, 시험마다 바뀌는 값을 파일에 두면 어느 파일로 돌렸는지가 기록에 남지 않는다. 파일이 필요해지는 시점은 [`roadmap.md`](roadmap.md) 가 정한다.
 
-**빌드에 넣는 값이 둘 있다.** 제어 서버 주소의 기본값과 텔레메트리 서비스 주소의 기본값이다. CMake 값 `SANGTACHI_DEFAULT_SERVER` 와 `SANGTACHI_DEFAULT_TELEMETRY` 로 실행 파일에 넣고 `--server` 와 `--telemetry` 가 각각 덮어쓴다. 비워 두면 기본값이 없다. 레포에는 실제 주소를 두지 않고 배포 빌드를 만드는 사람이 설정할 때 준다. 시험 빌드는 비워 둔다. 결정은 [ADR 0030](decisions/0030-기동-입력과-콘솔-화면.md) 과 [ADR 0039](decisions/0039-phase-9-착수-전-결정.md) 다.
+**빌드에 넣는 값이 셋 있다.** 제어 서버 주소의 기본값, 텔레메트리 서비스 주소의 기본값, 서버 공개키 고정값의 기본값이다. CMake 값 `SANGTACHI_DEFAULT_SERVER`, `SANGTACHI_DEFAULT_TELEMETRY`, `SANGTACHI_SERVER_PIN` 으로 실행 파일에 넣고 `--server`, `--telemetry`, `--server-pin` 이 각각 덮어쓴다. 비워 두면 기본값이 없다. 레포에는 실제 주소를 두지 않고 배포 빌드를 만드는 사람이 설정할 때 준다. 시험 빌드는 비워 둔다. 결정은 [ADR 0030](decisions/0030-기동-입력과-콘솔-화면.md), [ADR 0039](decisions/0039-phase-9-착수-전-결정.md), [ADR 0050](decisions/0050-스트레치-4-제어-평면과-텔레메트리-경로에-tls-를-넣는다.md) 이다.
 
 | 입력 | 인자 | 필수 | 값 |
 |------|------|:---:|-----|
@@ -375,6 +377,7 @@ API 로 채웠는지는 **원본이 있는 디렉터리**가 말하고 둘은 �
 | 표시 이름 | `--name <이름>` | 아니오. 없으면 기본 이름이다 | [`control_plane.md`](control_plane.md) 2.7 `name` 의 형식. 이 프로세스의 모든 방 만들기와 참가가 이 이름을 쓴다. 로비에서 아래 `name` 명령으로 바꾼다. 기본 이름은 `user_` 뒤에 ASCII 소문자와 숫자 8자를 CSPRNG 로 고른 것이다. 만든 이름을 `INFO lobby.name name=<이름>` 한 줄로 남긴다. 난수원이 실패하면 기동 실패다 |
 | STUN 서버 | `--stun <이름 또는 IPv4>:<포트>` 반복 | 아니오 | 주면 아래 기본 목록을 **통째로 대체**한다. 목록이 한 개일 때의 거동은 표 아래에 있다 |
 | 어댑터 없이 | `--no-adapter` | 아니오 | 값이 없는 스위치다. 가상 어댑터를 만들지 않고 7장 어댑터 수명의 기동 단계를 모두 건너뛴다. 관리자 권한이 없어도 기동한다. 관리자 권한 매니페스트를 넣은 배포 빌드는 예외다([`windows-prereq.md`](windows-prereq.md) 1절). 한 기기에서 여러 프로세스를 띄우는 시험이 쓴다 |
+| 서버 공개키 고정값 | `--server-pin sha256//<base64>` | 빌드에 넣은 기본값이 없으면 예. 제어 서버 주소가 늘 있으므로 늘 필요하다 | 형식은 [`control_plane.md`](control_plane.md) 3.6 TLS. 제어 서버와 텔레메트리 서비스가 같은 값을 쓴다. 형식이 틀리면 기동 실패다 |
 | 텔레메트리 서비스 주소 | `--telemetry <이름 또는 IPv4>[:<포트>]` | 아니오. Phase 9 이후 | 형식과 검사는 제어 서버 주소와 같다. 포트를 생략하면 8001(3.4 텔레메트리 서비스). 이 인자도 빌드에 넣은 기본값도 없으면 텔레메트리를 끈다. `[telemetry]` 스레드를 띄우지 않고 6.3 의 `instance_id` 도 만들지 않는다. `INFO telemetry.off` 한 줄을 남긴다 |
 
 **`--stun` 목록이 한 개면 기동 시 `WARN` 한 줄을 남긴다.** 그 목록으로는 서로 다른 두 서버의
@@ -1567,7 +1570,7 @@ Sangtachi/
 | Windows CNG (`BCryptHash`) | `wintun.dll` 해시 확인과 9장 `data.tx`, `data.rx` 의 SHA-256 | OS 기본 제공 |
 | POSIX, Linux TUN(`/dev/net/tun`), rtnetlink | Linux 콘솔 클라이언트의 소켓, 대기, 가상 어댑터, 주소와 경로 설정, 인터페이스와 경로 조회. SHA-256 은 직접 구현한다 ([ADR 0035](decisions/0035-linux-콘솔-클라이언트.md)) | OS 기본 제공 |
 | 공개 STUN 서버 | Binding Response 응답. 서버는 구현하지 않고 이용만 한다 | 외부 공개 서비스 |
-| Python 표준 라이브러리 | `asyncio`, `json` | 표준 라이브러리 |
+| Python 표준 라이브러리 | `asyncio`, `json`, `ssl`(두 서버의 TLS) | 표준 라이브러리 |
 | AWS SDK for Python (`boto3`) | 제어 서버와 텔레메트리 서비스의 DynamoDB 접근, 텔레메트리 서비스의 CloudWatch 지표 전송 | **승인됨** |
 | Catch2 v3 | 시험 케이스 등록, 실행, 실패 보고. 시험 실행 파일에만 링크한다 | **승인됨.** 승인 주체는 [`spec.md`](spec.md) NFR-5 |
 | pytest | 제어 서버의 시험 실행과 실패 보고. 배포하는 서버 프로세스는 import 하지 않는다 | **승인됨.** 시험 전용 ([ADR 0014](decisions/0014-제어-서버-시험-pytest와-docker.md)) |

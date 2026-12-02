@@ -66,7 +66,7 @@ and authenticated peer sessions are stretch goals outside v1 scope. The final re
 limitation.
 
 **This chapter covers only threats on the tunnel path.** The trust assumptions of the control plane
-path (plaintext TCP, unauthenticated callers, `room_id` as the only secret) and their consequences
+path (TLS, unauthenticated callers, `room_id` as the only secret for joining) and their consequences
 belong to [`control_plane.md`](control_plane.md) 1.2 Trust Assumptions. The final report must state
 both limitations side by side.
 

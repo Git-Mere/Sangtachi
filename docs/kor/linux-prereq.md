@@ -15,10 +15,11 @@ Windows 의 같은 문서는 [`windows-prereq.md`](windows-prereq.md) 다. 각 �
 | OS | Ubuntu 24.04 이상 x64 |
 | 컴파일러 | g++ 13 이상. 경고는 오류다 |
 | 빌드 | CMake 와 Ninja. Wintun, Qt, PowerShell 은 쓰지 않는다 |
+| OpenSSL | 3.0 이상. 빌드에 `libssl-dev`, 실행에 배포판의 `libssl3`(Ubuntu 24.04 이상은 `libssl3t64`). 동적 링크다 |
 | 실행 파일 | `sangtachi_client` 하나. GUI 는 없다 |
 
 ```bash
-cmake -S <레포> -B <빌드 폴더> -G Ninja -DCMAKE_BUILD_TYPE=Release -DSANGTACHI_BUILD_TESTS=OFF -DSANGTACHI_DEFAULT_SERVER=<서버>
+cmake -S <레포> -B <빌드 폴더> -G Ninja -DCMAKE_BUILD_TYPE=Release -DSANGTACHI_BUILD_TESTS=OFF -DSANGTACHI_DEFAULT_SERVER=<서버> -DSANGTACHI_SERVER_PIN=<고정값>
 cmake --build <빌드 폴더> --target sangtachi_client
 ```
 

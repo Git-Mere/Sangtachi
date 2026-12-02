@@ -110,13 +110,14 @@ instance, but there is no dependency in either direction. The boundary contract 
 | `platform/console_ctrl` | Receives console control signals, signals the shutdown event and waits for cleanup to finish (`concurrency.md` chapter 7) | Win32 |
 | `platform/record_file` | Creates the `records` folder and the record file under the executable folder, and writes one line with one write call. UTC wall clock and PID (chapter 9 Local Record File) | Win32 |
 | `control/channel` | The `[control]` thread, the request and response queues, and the DNS resolution done once when the thread starts (`concurrency.md` chapter 8 The `[control]` Thread) | None |
-| `control/exchange` | Sends and receives one request over a new TCP connection. It blocks, so only the `[control]` and `[telemetry]` threads call it | None |
+| `control/exchange` | Sends and receives one request over TLS on a new TCP connection. It blocks, so only the `[control]` and `[telemetry]` threads call it | None |
+| `control/tls` | TLS 1.3 client and the pin check ([`control_plane.md`](control_plane.md) 3.6 TLS). It only transforms bytes through memory BIOs; `platform/tcp` holds the socket | OpenSSL |
 | `control/http` | Request bytes and response checks of the HTTP subset. Pure code ([`control_plane.md`](control_plane.md) 3.3, 3.5) | None |
 | `control/json` | The minimal JSON of control plane bodies. Pure code | None |
 | `control/ops` | Request bodies and result classification of the five operations (`control_plane.md` chapter 4, 8.3). Pure code | None |
 | `control/lobby` | The state machine of the lobby and attempts. Pure code that takes events and returns a list of actions | None |
 | `control/runner` | Carries out on `[loop]` the actions that `control/lobby` returned | None |
-| `platform/tcp` | One TCP connection for the control plane and telemetry upload. Timeouts on connect, send and receive, and the abort event check (`control_plane.md` 8.2) | Winsock2 |
+| `platform/tcp` | One TCP connection for the control plane and telemetry upload. Timeouts on connect, send and receive, and the abort event check (`control_plane.md` 8.2). It knows nothing of TLS | Winsock2 |
 | `platform/stdout` | One line of standard output. Writes the `ROOM` and `FAIL` lines of 3.5 | Win32 |
 
 **The external dependency column is for the Windows implementation.** The Linux console client differs only in the sources under `platform/`, and their dependencies are POSIX and Linux kernel APIs. The placement is in chapter 10 Target Structure, and the decision is in [ADR 0035](decisions/0035-linux-console-client.md).
@@ -229,7 +230,7 @@ that arrives after the room item was deleted gets `false`. These are records of 
 
 #### Input Limits
 
-Request format and time limits reuse [`control_plane.md`](control_plane.md) 3.3 HTTP Subset and 3.4 Server-Side Time Limits as is. The
+Request format, TLS, and time limits reuse [`control_plane.md`](control_plane.md) 3.3 HTTP Subset, 3.6 TLS, and 3.4 Server-Side Time Limits as is. The
 only path is `/v1/report`. Responses and errors use 4.1 Common Envelope of the same document. Error codes are `bad_request`,
 `too_large`, `rate_limited`, `internal`, `unavailable`, and the parse errors of 3.3. Other values are in the table below.
 
@@ -241,7 +242,7 @@ only path is `/v1/report`. Responses and errors use 4.1 Common Envelope of the s
 | `RATE_LIMIT_REFILL_PER_MIN` | 54 | Continuous refill. One about every 1.1 seconds |
 | `MAX_RATE_ENTRIES` | 4096 | Cap on the source table. Handling when full is the same as `control_plane.md` 6.4 Rate Limit |
 | `GLOBAL_RATE_PER_S` | 5 | Requests per second for the whole server. Over it is `unavailable`. Counted by the rules under this table |
-| `MAX_INFLIGHT` | 32 | Connections in progress. Over it is `unavailable` |
+| `MAX_INFLIGHT` | 32 | Connections in progress. Over it, the connection is dropped without a response (`control_plane.md` 7.2) |
 
 - The per-source budget is checked at the same point as in the control server: after parsing the request, before reading the store (`control_plane.md` 6.4 Rate Limit)
 - The global cap counts only requests that passed parsing and the per-source budget check. It is checked after those, before the record checks and the store
@@ -358,15 +359,16 @@ rate limit uses the IP only in memory.
 | `server.started` | `bind`, `port`. Emitted once after listening succeeds |
 | `counter` | `name`, `value` |
 
-The counters are the six below. They are emitted at the same times as the control server's: in full at shutdown and every 60 seconds, including those whose value is 0.
+The counters are the seven below. They are emitted at the same times as the control server's: in full at shutdown and every 60 seconds, including those whose value is 0.
 
 | Counter | Meaning |
 |--------|-----|
 | `http_read_timeout` | Same as `control_plane.md` 3.4 Server-Side Time Limits |
+| `tls_error` | Connections whose TLS handshake failed. Same as `control_plane.md` 3.4 Server-Side Time Limits |
 | `internal_error` | Requests answered `internal` because of an exception during processing. Storage failures land here |
 | `rate_limited` | Requests answered `rate_limited` because they exceeded the per-source budget |
 | `rate_table_full` | Times a new source passed without a limit because the source table was full (`control_plane.md` 6.4) |
-| `unavailable` | Connections rejected by `MAX_INFLIGHT` (`control_plane.md` 7.2) and requests rejected by `GLOBAL_RATE_PER_S`, counted together |
+| `unavailable` | Connections dropped without a response by `MAX_INFLIGHT` (`control_plane.md` 7.2) and requests rejected by `GLOBAL_RATE_PER_S`, counted together |
 | `metrics_put_error` | Failed CloudWatch requests (CloudWatch Metrics above) |
 
 ---
@@ -378,13 +380,15 @@ arguments only.** There is no configuration file. The values are few, and if val
 per test live in a file, which file a run used does not appear in the record. When a file
 becomes necessary is decided by [`roadmap.md`](roadmap.md).
 
-**Two values are built in.** The default control server address and the default telemetry
-service address. The CMake values `SANGTACHI_DEFAULT_SERVER` and `SANGTACHI_DEFAULT_TELEMETRY` put
-them into the executable, and `--server` and `--telemetry` override them respectively. If left
+**Three values are built in.** The default control server address, the default telemetry
+service address, and the default server public key pin. The CMake values `SANGTACHI_DEFAULT_SERVER`,
+`SANGTACHI_DEFAULT_TELEMETRY`, and `SANGTACHI_SERVER_PIN` put them into the executable, and `--server`,
+`--telemetry`, and `--server-pin` override them respectively. If left
 empty, there is no default. The repository holds no real address; whoever makes a release build
 gives it at configure time. Test builds leave it empty. The decisions are
-[ADR 0030](decisions/0030-startup-input-and-console-screen.md) and
-[ADR 0039](decisions/0039-decisions-before-phase-9.md).
+[ADR 0030](decisions/0030-startup-input-and-console-screen.md),
+[ADR 0039](decisions/0039-decisions-before-phase-9.md), and
+[ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md).
 
 | Input | Argument | Required | Value |
 |------|------|:---:|-----|
@@ -394,6 +398,7 @@ gives it at configure time. Test builds leave it empty. The decisions are
 | Display name | `--name <name>` | No. Without it the default name is used | Format from [`control_plane.md`](control_plane.md) 2.7 `name`. Every room creation and join of this process uses this name. It is changed in the lobby with the `name` command below. The default name is `user_` followed by 8 ASCII lowercase letters and digits chosen with a CSPRNG. The generated name is left as one line `INFO lobby.name name=<name>`. If the random source fails, that is a startup failure |
 | STUN servers | `--stun <name or IPv4>:<port>`, repeatable | No | If given, it **replaces the default list below entirely**. The behavior when the list has one entry is below the table |
 | Without adapter | `--no-adapter` | No | A switch without a value. Does not create the virtual adapter and skips every startup step of chapter 7 Adapter lifetime. Starts without administrator rights. A release build with the administrator manifest is the exception ([`windows-prereq.md`](windows-prereq.md) section 1). Used by tests that run several processes on one machine |
+| Server public key pin | `--server-pin sha256//<base64>` | Yes unless a default is built in. A control server address always exists, so it is always needed | Format is in [`control_plane.md`](control_plane.md) 3.6 TLS. The control server and the telemetry service use the same value. A wrong format is a startup failure |
 | Telemetry service address | `--telemetry <name or IPv4>[:<port>]` | No. Phase 9 onward | Format and checks are the same as the control server address. If the port is omitted, 8001 (3.4 Telemetry Service). If neither this argument nor a built-in default exists, telemetry is off. The `[telemetry]` thread is not started and the 6.3 `instance_id` is not made either. One line `INFO telemetry.off` is left |
 
 **A `--stun` list with one entry leaves one `WARN` line at startup.** That list cannot produce
@@ -1713,7 +1718,7 @@ The two language trees hold the same files. When editing a document, modify both
 | Windows CNG (`BCryptHash`) | The `wintun.dll` hash check and the SHA-256 of chapter 9 `data.tx` and `data.rx` | OS built-in |
 | POSIX, Linux TUN (`/dev/net/tun`), rtnetlink | Sockets, waits, the virtual adapter, address and route setup, and interface and route lookup of the Linux console client. SHA-256 is implemented directly ([ADR 0035](decisions/0035-linux-console-client.md)) | OS built-in |
 | Public STUN servers | Binding Response. The server is not implemented, only used | External public service |
-| Python standard library | `asyncio`, `json` | Standard library |
+| Python standard library | `asyncio`, `json`, `ssl` (TLS of the two servers) | Standard library |
 | AWS SDK for Python (`boto3`) | DynamoDB access for the control server and the telemetry service, CloudWatch metric sending for the telemetry service | **Approved** |
 | Catch2 v3 | Test case registration, execution, failure reporting. Linked only into the test executable | **Approved.** [`spec.md`](spec.md) NFR-5 owns who approves |
 | pytest | Test execution and failure reporting for the control server. The deployed server process does not import it | **Approved.** Test only ([ADR 0014](decisions/0014-control-server-tests-pytest-and-docker.md)) |

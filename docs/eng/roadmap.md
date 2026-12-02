@@ -1497,7 +1497,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | 1 | Room admission control | Nothing. ADR 0043 decided it |
 | 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. After measuring, ADR 0047 set `MAX_PEERS` to 10 |
 | 3 | GUI polish | None. [ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the boundary |
-| 4 | Control-plane TLS | How the client checks the server certificate, how the Windows client brings in OpenSSL, and how far caller authentication goes this time. A new ADR decides them |
+| 4 | Control-plane TLS | None. [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md) decided it. The telemetry path is included too |
 | 5 | Encryption and peer authentication | The design. A new ADR decides it. If time runs short, go only as far as the design ADR |
 
 Items 4 and 5 use one crypto library, OpenSSL. [`spec.md`](spec.md) NFR-5 and [`architecture.md`](architecture.md) chapter 11 External dependencies own the approval and the provided scope.
@@ -1560,6 +1560,29 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 - Client unit tests. Each failure path sets the cause of the [`architecture.md`](architecture.md) chapter 8 failure sentence table. The `FAIL` line goes only to redirected output. Mutations of each branch choosing the cause die
 - `scripts/test.ps1 -Full`
 - A human check. Run the accept flow once with a Linux console host and a Windows GUI player, and once with a Windows GUI host and player
+
+### Stretch 4: Control-plane TLS
+
+The decision is [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md). The rules are owned by [`control_plane.md`](control_plane.md) 3.6 TLS, 3.4 Server-Side Time Limits, 7.2, and 8.2.
+
+**Work.**
+
+- Server: in the accept loop the two services share, take an in-progress request slot and then start TLS. With no slot, drop the connection without a response. The `tls_error` counter. Linger over TLS. The test self-signed certificate and key live in the test folder. Tests and mutation cases
+- Client: `control/tls` (memory BIO, TLS 1.3, pin check), and `control/exchange` does the handshake within the connect stage deadline. `--server-pin` and `SANGTACHI_SERVER_PIN`. Tests and mutation cases
+- Build: the vcpkg manifest at the repository root, `scripts/build.ps1` and `scripts/package-gui.ps1` (the OpenSSL notice in `NOTICE.txt`), `libssl-dev` on Linux
+- Test harness: `scripts/harness-lib.ps1` starts the test server with TLS and gives the client the test pin
+- Deployment: `tools/cp-deploy` creates the key on the instance and fetches the pin. Creating the key for the first time and deploying the server come after the repository owner approves
+- Rebuild the builds on the field-test machines with the new pin
+
+**Verification.**
+
+- Server unit tests. Clients with TLS 1.2 or lower are not accepted. A connection that does not finish the handshake is dropped at `SERVER_READ_TIMEOUT_S` and holds a slot meanwhile. With no slot, the connection is dropped without a handshake and `unavailable` goes up. A handshake failure raises `tls_error`. A connection that does not answer the TLS shutdown is aborted after `TLS_SHUTDOWN_TIMEOUT_S` and holds its slot until then. Mutations of each new decision branch die
+- Client unit tests. With a matching pin the request goes out. With a different pin no request byte goes out and it is a transport error. A case table for the pin format check. A handshake that runs past the connect stage deadline is a transport error. Mutations of the pin comparison and the deadline branch die
+- Linger over TLS. Send `413` 20 times and get the response all 20 times without a connection reset
+- `scripts/test.ps1 -Full`
+- Against the deployed server, `curl --pinnedpubkey` gets a response when the pin matches and none when it does not. A plaintext request gets no response
+- Field run. Use the server's `http.request` `ms` to measure how much the time per request grew compared to before TLS. If this value differs much from the estimate in ADR 0050, revisit `MAX_INFLIGHT`
+- Once from acceptance to a Minecraft connection with a Linux console host and a Windows GUI player. Run this during the stretch field-run batch
 
 ---
 

@@ -15,10 +15,11 @@ The Release configuration below was built on Ubuntu 26.04 (g++ 15) without a def
 | OS | Ubuntu 24.04 or later x64 |
 | Compiler | g++ 13 or later. Warnings are errors |
 | Build | CMake and Ninja. Wintun, Qt and PowerShell are not used |
+| OpenSSL | 3.0 or later. `libssl-dev` to build, the distribution's `libssl3` to run (`libssl3t64` on Ubuntu 24.04 or later). Linked dynamically |
 | Executable | One `sangtachi_client`. There is no GUI |
 
 ```bash
-cmake -S <repo> -B <build folder> -G Ninja -DCMAKE_BUILD_TYPE=Release -DSANGTACHI_BUILD_TESTS=OFF -DSANGTACHI_DEFAULT_SERVER=<server>
+cmake -S <repo> -B <build folder> -G Ninja -DCMAKE_BUILD_TYPE=Release -DSANGTACHI_BUILD_TESTS=OFF -DSANGTACHI_DEFAULT_SERVER=<server> -DSANGTACHI_SERVER_PIN=<pin>
 cmake --build <build folder> --target sangtachi_client
 ```
 

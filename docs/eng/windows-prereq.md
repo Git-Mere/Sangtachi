@@ -422,7 +422,7 @@ adapter gave `1`. The original errors were all `Category=ObjectNotFound`, and th
 `scripts/adapter-check.ps1`. The Qt subsection was decided from the module list of a GUI process started from the
 distribution.
 
-Three runtimes ship with the distribution: Wintun, which opens the virtual adapter, Qt, which draws the GUI, and the VC++ runtime, which Qt and the executable use.
+Three runtimes ship with the distribution: Wintun, which opens the virtual adapter, Qt, which draws the GUI, and the VC++ runtime, which Qt and the executable use. OpenSSL is linked statically into the executable, so no extra file ships; only its notice is added to `NOTICE.txt` ([`architecture.md`](architecture.md) chapter 11 External Dependencies).
 
 **The process must be able to write to the distribution folder.** The local record file is
 created in a `records` folder next to the executable and the log file in a `logs` folder, and
@@ -653,13 +653,14 @@ and it does not distinguish listening from not listening.
 `ss -ltnp4 'sport = :8000'` showed `0.0.0.0:8000`, and `Test-NetConnection` on this development machine
 showed `TcpTestSucceeded : True`. A person checked the security group's inbound TCP 8000 in the console.
 
-Three things each block the connection.
+Four things each block the connection.
 
 | Item | Symptom |
 |------|---------|
 | The security group has no inbound rule | The connection times out. No response, not a refusal |
 | The server bound to `127.0.0.1` | Works inside the instance and not from outside |
 | The public IP changed on restart | Section 10 |
+| The server key differs from the pin built into the client | The connection succeeds but every request is a transport error. The log's `control.transport` records the pin mismatch ([`control_plane.md`](control_plane.md) 3.6 TLS) |
 
 **Owner: person.**
 

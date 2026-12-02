@@ -51,26 +51,28 @@ this document first.
 
 ### 1.2 Trust Assumptions
 
-**The v1 control plane path is plaintext and has no caller authentication.** This is the same kind
+**The control plane path is protected by TLS and has no caller authentication.** The TLS rules
+are owned by 3.6 TLS, and the decision is [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md).
+Requests after a join are checked with `peer_token` (2.3). Other callers are not identified. This is the same kind
 of explicit choice that [`protocol.md`](protocol.md) section 2 made for the tunnel path. The final
 report has to state this limit next to the tunnel-side limit.
 
 | Assumption | Content | Consequence |
 |------|------|------|
-| The server is trusted | The client uses the peer candidates and virtual IP returned by the server without verification. Candidate hygiene (`protocol.md` 10.1 Candidate Collection and Hygiene) is applied separately by the client, but that is a format check, not an authenticity check | A malicious server can insert arbitrary candidates and use the client as a **reflector** that sends packets to a third party every 200ms. The upper bound on that reflection is stated by `protocol.md` section 2 Security Model. Read "Inserting a reflection candidate" below with this row |
+| The server is trusted | The client checks only that the server is ours, with the pinned public key (3.6 TLS). It uses the peer candidates and virtual IP returned by that server without verification. Candidate hygiene (`protocol.md` 10.1 Candidate Collection and Hygiene) is applied separately by the client, but that is a format check, not an authenticity check | A malicious server can insert arbitrary candidates and use the client as a **reflector** that sends packets to a third party every 200ms. The upper bound on that reflection is stated by `protocol.md` section 2 Security Model. Read "Inserting a reflection candidate" below with this row |
 | `room_id` is the only secret | Joining a room needs only a `room_id`. The host passes it to the participant over another channel | Any caller who knows the `room_id` can join, take a seat, and raise a join request to the host. Before the host accepts, it does not receive the host's candidates and does not become the game peer (4.6 Accept and Reject). The seat stays taken until the host rejects or the approval window passes, and meanwhile the real participant can receive `room_full`. The host locks the room to stop new joins |
-| An on-path observer exists | The path is plaintext TCP, so an on-path observer reads `room_id`, `peer_token`, and both sides' local and public endpoints | **Room hijacking.** An observer who reads the host's `peer_token` can impersonate the host and accept its own join (4.6). Acceptance does not close this path. Plus **internal network address exposure.** Local candidates are private IPs and ports |
-| `peer_token` is an authentication secret used only within one join | It is issued at join time and discarded when that join ends. It is never written outside the process ([`architecture.md`](architecture.md) 3.5 Startup Inputs) | On a plaintext path it leaks the same way `room_id` does. **It is not a defense against an on-path observer.** What it blocks is a third party who knows only the `room_id` impersonating an already joined peer and changing that peer's candidates (4.4), or impersonating the host and deleting someone else's slot (4.6) |
+| An on-path observer exists | The path is TLS, so the observer cannot read the body. What it sees is the client and server addresses and the time and size of requests | The body's `room_id`, `peer_token`, and endpoints do not leak on the path. The pin authenticates the server, so a man in the middle impersonating the server on the path is blocked too. If the client holding the pin is replaced, this assumption breaks |
+| `peer_token` is an authentication secret used only within one join | It is issued at join time and discarded when that join ends. It is never written outside the process ([`architecture.md`](architecture.md) 3.5 Startup Inputs) | TLS protects it from an on-path observer. What this token blocks is a third party who knows only the `room_id` impersonating an already joined peer and changing that peer's candidates (4.4), or impersonating the host and deleting someone else's slot (4.6) |
 | The caller IP is treated as an address that can be answered on that TCP connection | It is the source of a connection that completed the handshake. A NAT or proxy may sit behind it so that many users appear as one address, and conversely one caller may use many addresses | The per-source budget in 6.4 Rate Limit stands on this assumption. Against a caller with many addresses the effect shrinks accordingly, and legitimate users who share an address get caught by someone else's exhausted budget (6.4 Rate Limit case table `row-12`) |
-| `client_nonce` is also a secret | It is an idempotency key (2.4), but anyone who knows the value can resend the same request and get **the same response.** The response carries a `peer_token` (4.2, 4.3) | An on-path observer already reads the token, so this is not a new capability. But if the client leaves the nonce in a log or on screen, that is the same as leaving the token. **Treat it at the same grade as `room_id`** |
+| `client_nonce` is also a secret | It is an idempotency key (2.4), but anyone who knows the value can resend the same request and get **the same response.** The response carries a `peer_token` (4.2, 4.3) | It does not leak on the path (3.6 TLS). If the client leaves the nonce in a log or on screen, that is the same as leaving the token. **Treat it at the same grade as `room_id`** |
 
 **Inserting a reflection candidate is not something only the server can do.** A peer that joined
 the room gets the same result by registering the same address with `register_candidate`. The
 server only checks the format and forwards. What `protocol.md` 10.1 Candidate Collection and
 Hygiene blocks is amplification paths such as broadcast and multicast.
 
-**These are limits that v1 accepts.** Authentication and TLS are [`spec.md`](spec.md) stretch
-goals. When they are introduced, the "Consequence" column of the table above is the criterion for
+**These are accepted limits.** Caller authentication remains a [`spec.md`](spec.md) stretch
+goal. When they are introduced, the "Consequence" column of the table above is the criterion for
 what is lost. The small size of `room_id` (2.1) is an extension of the same table.
 
 **The availability limits are stated here too.** The table above covers confidentiality and
@@ -79,7 +81,7 @@ v1 accepts both.
 
 | Path | What happens | Why it is accepted |
 |------|-------------------|---------------|
-| Concurrent connection slot exhaustion | A caller that reopens 32 connections (`MAX_INFLIGHT`) that never send headers every 5 seconds turns the legitimate requests of that window into `unavailable` (3.4, 7.2) | A per-source concurrent connection limit would be needed, and that judgement stands on the "caller IP" assumption of the table above, so it inherits the same limit |
+| Concurrent connection slot exhaustion | A caller that reopens 32 connections (`MAX_INFLIGHT`) that never finish the TLS handshake or never send headers every 5 seconds gets the legitimate requests of that window dropped without a response (3.4, 7.2) | A per-source concurrent connection limit would be needed, and that judgement stands on the "caller IP" assumption of the table above, so it inherits the same limit |
 | `create_room` abuse | `create_room` takes only two inputs, `client_nonce` and `name`, and answers with success, so 6.4 Rate Limit does not count it. Repeating it with a changed nonce produces a five-item transactional write per call and those items survive up to a day past expiry (6.5). Exhausting the provisioned write capacity throttles legitimate requests into `internal` | The reason 6.4 Rate Limit gives for not counting success is about `get_peers`, and `create_room` has no polling. A per-source room creation limit could be added, but v1 does not add it. **Observation is done.** The per-source frequency of the `room.created` log (7.5) is the evidence |
 
 **Neither of these hijacks a room or changes a value.** They only slow it down or stop it. That
@@ -162,9 +164,9 @@ Operation Processing Order).
 
 - If only a hash were stored, a client that lost the response and came back with the same
   `client_nonce` (2.4, 4.2, 4.3) could not be given the same token
-- The price is that a token leaks if the store is read. In v1, where the path is plaintext and
-  `room_id` is the only secret, that price is of the same kind as one already being paid (1.2).
-  Revisit this line when authentication is introduced
+- The price is that a token leaks if the store is read. It does not leak on the path (3.6 TLS), so
+  this price remains only for the case where the store is read. It is accepted. Revisit this line
+  when authentication is introduced
 
 Why the token is needed is in "Why It Was Decided This Way" below.
 
@@ -233,7 +235,7 @@ MAX_RESPONSE_BYTES        = 8192        # Cap on the response body the client re
 MAX_HEADER_BYTES          = 2048        # Cap on request line plus all headers (3.3). The client also uses it for the response head (3.5)
 CLIENT_JSON_MAX_DEPTH     = 32          # Nesting cap when the client parses response JSON (3.5)
 SERVER_READ_TIMEOUT_S     = 5           # To receive one whole request (3.4)
-CLIENT_CONNECT_TIMEOUT_S  = 3           # Client connect (8.2)
+CLIENT_CONNECT_TIMEOUT_S  = 3           # Client connect and TLS handshake (8.2)
 CLIENT_IO_TIMEOUT_S       = 3           # Client send / receive, each (8.2)
 MAX_ROOM_ID_ATTEMPTS      = 4           # Redraw cap on room_id collision (2.1)
 MAX_PEER_ID_ATTEMPTS      = 4           # Redraw cap on peer_id collision (2.2)
@@ -243,7 +245,7 @@ MAX_RATE_ENTRIES          = 4096        # Rate limit table cap (6.4)
 MAX_INFLIGHT              = 32          # Cap on requests in flight (7.2)
 LINGER_S                  = 1           # Cap on waiting while discarding remaining input after answering a request not fully read (3.4)
 LINGER_MAX_BYTES          = 8192        # Cap on bytes discarded during that wait (3.4)
-MAX_REJECTING             = 64          # Cap on connections being rejected with 503 (7.2)
+TLS_SHUTDOWN_TIMEOUT_S    = 1           # Cap on waiting for the TLS shutdown when the server closes a connection (3.4)
 DDB_CONNECT_TIMEOUT_S     = 1           # Connect timeout of the server's DynamoDB calls (7.6)
 DDB_READ_TIMEOUT_S        = 1           # Read timeout of the same calls (7.6)
 DDB_MAX_ATTEMPTS          = 1           # Number of times the SDK sends. The client does the retries (7.6, 8.3)
@@ -442,43 +444,50 @@ failure response does not echo the request content.**
 
 ### 3.4 Server-Side Time Limits
 
-From accepting the connection to reading one whole request is `SERVER_READ_TIMEOUT_S` (5 seconds).
-Beyond that, close without a response and increment `http_read_timeout`. The same 5 seconds
+From accepting the connection, through the TLS handshake (3.6 TLS), to reading one whole request is
+`SERVER_READ_TIMEOUT_S` (5 seconds). Beyond that, close without a response and increment
+`http_read_timeout`. If the handshake fails, close without a response and increment `tls_error`. The same 5 seconds
 applies to sending the response. If sending does not finish within that time, the remaining bytes
 are discarded and the connection is aborted. There is no counter.
 
 **A path that answers without reading the whole request does not close right away.** This applies to
-`503`, `413`, `431`, and other parse failures. After sending the response, the server first closes
-the write side, then reads and discards the remaining input up to `LINGER_S` (1 second) or
-`LINGER_MAX_BYTES` (8192), and then closes.
+`413`, `431`, and other parse failures. After sending the response, the server reads and discards
+the remaining input up to `LINGER_S` (1 second) or `LINGER_MAX_BYTES` (8192), and then closes. Over
+TLS the write side cannot be closed on its own, so it is not closed
+([ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md) What Was Checked).
 
 > **Why.** Closing while unread bytes remain in the receive buffer makes the OS send an RST, and the
 > client can get a connection reset error before it reads the response that has already arrived.
-> RFC 9112 section 9.6 deals with the same problem. Measured on the development machine (Windows).
+> RFC 9112 section 9.6 deals with the same problem. Measured on the development machine (Windows) with plaintext connections.
 > Without this handling, sending `503` and `413` 20 times each got a connection reset instead of the
 > response all 20 times, and with this handling the response arrived all 20 times.
 
 - This wait after a parse failure counts toward the requests in flight (`MAX_INFLIGHT` of 7.2) and
-  holds that slot for up to `LINGER_S` more. The wait after `503` does not hold a slot. That
-  connection never got a slot in the first place
+  holds that slot for up to `LINGER_S` more
 - Connections with a normal response, and connections aborted on a send timeout, have no such wait
+
+**The TLS shutdown when closing a connection ends within `TLS_SHUTDOWN_TIMEOUT_S` (1 second).** Past that, the connection is
+aborted. The in-progress request slot (7.2) is released only after the connection is closed.
+
+> **Why.** asyncio waits up to 30 seconds for the TLS shutdown by default. If the slot were released first, connections whose peer
+> never answers the shutdown would pile up outside the slots.
 
 **State what it blocks and what it does not.** What this value blocks is the occupancy time of
 one connection.
 
 **It does not block exhaustion of the concurrent connection slots.** `MAX_INFLIGHT` (32) is
-incremented right after accept, before parsing (7.2), so a caller that reopens 32 connections
-that never send headers every 5 seconds turns every legitimate request of that window into
-`unavailable`.
+incremented right after accept, before the handshake (7.2), so a caller that reopens 32 connections
+that never finish the handshake or never send headers every 5 seconds gets every legitimate request
+of that window dropped without a response.
 
-- That caller does not spend the budget of 6.4 Rate Limit either, because `http_read_timeout` is
-  not one of the three that section counts
+- That caller does not spend the budget of 6.4 Rate Limit either, because `http_read_timeout` and
+  `tls_error` are not among the three that section counts
 - A legitimate client retries by the rules of 8.3 Error Classification and Retry and then ends in
   `CONTROL_PLANE_EXCHANGE_FAILED`
 - Blocking it would need a per-source concurrent connection limit, and that inherits the source
   assumption of 6.4 Rate Limit (1.2) as it is
 
-**This is a limit that v1 accepts.** It belongs in the limits table of 1.2 Trust Assumptions.
+**This is an accepted limit.** It belongs in the limits table of 1.2 Trust Assumptions.
 
 ### 3.5 Checks the Client Makes
 
@@ -505,6 +514,9 @@ The client looks at only the following in a response. Everything else is ignored
 8. If `ok: false`, is `error` a code in the 4.1 table? A code not in the table is a definite error.
    The transient errors of 8.3 are closed to the two `internal` and `unavailable`
 
+The pin check of 3.6 TLS comes before these checks. If the handshake fails or the pin differs, it is a
+transport error without looking at the response.
+
 Once `Content-Length` bytes are read, the client stops there. It does not wait for the server to
 close the connection.
 
@@ -521,6 +533,26 @@ close the connection.
 > broken on the way. If retrying gives the same answer, the retry cap (8.3) ends it. A code not in
 > the table, on the other hand, is an answer the server sent with meaning, so sending again gives
 > the same answer.
+
+### 3.6 TLS
+
+**Connections to the control plane and the telemetry service are TLS 1.3.** The requests and responses of 3.3 HTTP Subset travel over TLS.
+The decision and the rejected alternatives are owned by
+[ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md).
+
+| Item | Rule |
+|------|------|
+| Version | TLS 1.3 only. No negotiation down to a lower version |
+| Port | The port of the 3.2 address as is. There is no plaintext listener. No fallback to plaintext |
+| Server certificate | Self-signed. The private key is created on the server instance and never leaves it. The two services use the same key |
+| Client check | Only one thing: whether the SHA-256 of the server certificate's public key info (SPKI) equals the pin. The CA chain, name, and validity period are not checked |
+| Pin | `sha256//` followed by the base64 of the SHA-256. It is a startup input ([`architecture.md`](architecture.md) 3.5 Startup Inputs) |
+| Client certificate | Not used. Caller authentication is 1.2 Trust Assumptions |
+
+**If the pin differs, no request is sent.** It is the same transport error as a handshake failure (8.3). Request bytes go out only after the pin is checked.
+
+> **Why a pin and not a CA.** There is one server, and the client is ours too. A pin trusts only that one server without
+> running a domain and certificate renewal.
 
 ---
 
@@ -574,12 +606,13 @@ humans and its content is not pinned. **Do not put the request body or tokens in
 | `unauthorized` | 403 | `peer_token` does not belong to that `peer_id` | Same |
 | `rate_limited` | 429 | The per-source budget of 6.4 Rate Limit is exhausted | Same. The client does not wait and retry on its own. A person restarts it. Only `host_report` is the exception (4.6) |
 | `internal` | 500 | Storage error, redraw cap reached | **Transient error.** Follow the rules of 8.3 Error Classification and Retry |
-| `unavailable` | 503 | `MAX_INFLIGHT` exceeded (7.2) | Same. Transient error |
+| `unavailable` | 503 | The control server does not send it. Over `MAX_INFLIGHT` it drops the connection without a response (7.2). The telemetry service sends it ([`architecture.md`](architecture.md) 3.4 Telemetry Service) | Same. Transient error. A connection dropped without a response is a transport error, so it is the same transient error |
 
-**`bad_request`, `rate_limited`, `internal`, and `unavailable` can occur on any operation.**
+**`bad_request`, `rate_limited`, and `internal` can occur on any operation.**
 Parsing, rate limiting, and storage errors happen in the common stages before and after the
 operation (7.2, 7.3). The per-operation "Errors" lines below list only what is specific to that
-operation and do not repeat these four.
+operation and do not repeat these three. A connection dropped for lack of a slot has no response,
+so it is a transport error unrelated to the operation.
 
 Why `room_not_found` and `room_expired` are separate is in "Why It Was Decided This Way" below.
 
@@ -1639,11 +1672,13 @@ on_connection(reader, writer):
     src = peer IP
     if inflight >= MAX_INFLIGHT:
         counters.unavailable += 1
-        respond(503, unavailable); close; return          # does not touch the store
+        abort; return                                     # no handshake, no response. Does not touch the store
     inflight += 1
     try:
         try:
-            req = await wait_for(read_request(reader), SERVER_READ_TIMEOUT_S)
+            req = await wait_for(start_tls + read_request(reader), SERVER_READ_TIMEOUT_S)   # one deadline (3.4)
+        except TLSError:
+            counters.tls_error += 1; return              # no response (3.4)
         except OpError as e:                              # 4xx of 3.3 HTTP Subset
             respond(e.status, e.envelope()); return
         except TimeoutError:
@@ -1664,7 +1699,7 @@ on_connection(reader, writer):
         counters.internal_error += 1
         respond(500, internal)                            # do not put the exception text in the body
     finally:
-        inflight -= 1; close
+        close (TLS shutdown up to TLS_SHUTDOWN_TIMEOUT_S, abort past it); inflight -= 1   # release the slot after closing (3.4)
 ```
 
 **The timeout applies only to reading the request.** A `TimeoutError` raised inside an operation is
@@ -1691,13 +1726,15 @@ for the pool.
   for the duration of the DynamoDB response delay
 - The concurrency cap `MAX_INFLIGHT` (32) stops that thread pool from growing without bound and
   stops waiting requests from piling up and eating memory when the store slows down. Beyond the cap
-  it is `unavailable`, and the client retries by the rules of 8.3 Error Classification and Retry
+  the connection is dropped without a response, and the client retries by the rules of 8.3 Error Classification and Retry
 
-**Connections being rejected have a cap too.** A connection rejected with `503` because there is no
-slot does not count toward the requests in flight, but it remains until it sends the response and
-finishes the wait of 3.4 Server-Side Time Limits. When there are `MAX_REJECTING` (64) such
-connections, a new connection is dropped right away with no response and `unavailable` is
-incremented.
+**With no slot, the connection is dropped without a response.** No TLS handshake is done, so no
+rejected connection stays on the server. For the client it is a transport error and a transient
+error of 8.3.
+
+> **Why not answer with `503`.** Answering needs the handshake first. When the server is
+> overloaded, that costs handshake computation and a slot holding that connection
+> ([ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md)).
 
 **One process, one event loop, one thread pool.** No multiprocessing.
 
@@ -1817,8 +1854,9 @@ following.
 | `server.started` | `bind`, `port` | Startup confirmation. Emitted once after listening succeeds. The same values as the bind check of [`windows-prereq.md`](windows-prereq.md) section 6 Control plane EC2 |
 | `counter` | `name`, `value` | The counters below |
 
-The counters are `http_read_timeout`, `internal_error`, `rate_limited`, `rate_table_full`,
-`elapsed_wall_fallback`, `unavailable`. All of them are emitted at shutdown and every 60 seconds.
+The counters are `http_read_timeout`, `tls_error`, `internal_error`, `rate_limited`, `rate_table_full`,
+`elapsed_wall_fallback`, `unavailable`. `unavailable` is the number of connections dropped for lack
+of a slot. All of them are emitted at shutdown and every 60 seconds.
 Zero values are emitted too.
 
 - Only `peer.reclaim_skipped` has level `WARN`; the rest are `INFO`
@@ -2023,7 +2061,7 @@ document that thread keeps is stated.
 | Stage | Value | If exceeded |
 |------|-----|--------|
 | DNS resolution (`getaddrinfo`) | OS default. **No separate limit is set.** This design does not use a means of putting a time limit on a synchronous call | `[control]` blocks for that long. `[loop]` is unaffected |
-| `connect` | `CLIENT_CONNECT_TIMEOUT_S` (3). Non-blocking `connect` + `select` | Transport error |
+| `connect` and TLS handshake | `CLIENT_CONNECT_TIMEOUT_S` (3) for the two together. After non-blocking `connect` + `select`, the remaining time is used for the handshake and the pin check (3.6 TLS) | Transport error |
 | Send, receive, each | `CLIENT_IO_TIMEOUT_S` (3). Send uses `SO_SNDTIMEO`, so it is per call. If it goes out in pieces, the sum can be longer. Receive puts a 3-second deadline on the whole stage and waits with `select` for the remaining time. `SO_RCVTIMEO` is also set | Transport error |
 | Cap on one request | The sum of the three above. **At most 9 seconds, excluding DNS.** If the send goes out in pieces, it can be longer by that much | - |
 
@@ -2051,7 +2089,7 @@ The result `[control]` returns to `[loop]` is one of three.
 |------|------|-----|
 | Success | An `ok: true` response | Operation result |
 | Definite error | `ok: false` and `error` is not a transient error | `room_not_found`, `room_full`, `name_taken`, `room_locked`, `unauthorized`, `bad_request`, `rate_limited` |
-| Transient error | Transport error (3.5), `internal`, `unavailable` | connect timeout, 500, 503 |
+| Transient error | Transport error (3.5, 3.6), `internal`, `unavailable` | connect timeout, TLS handshake failure, pin mismatch, a connection dropped without a response, 500 |
 
 **The one that decides on a retry is `[loop]`.** `[control]` only sends one request and puts the
 result in the response queue ([`concurrency.md`](concurrency.md) chapter 8 The `[control]` Thread).
@@ -2172,5 +2210,5 @@ per table under `control-server/tests/mutants/`, and the runner `tests/mutate.py
 
 | What | Where and when |
 |------|-------------|
-| TLS, caller authentication | Stretch. 1.2 |
+| Caller authentication | Stretch. 1.2 |
 | Whether `ROOM_LEASE_S` (120) and the two signalling intervals are right | After the Phase 8 demo. Judged by how long a room takes to disappear after the host dies, and by how long a late participant waits |

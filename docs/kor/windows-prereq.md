@@ -386,7 +386,7 @@ function Invoke-NetQuerySafe([scriptblock]$Query) {
 **검증: 실측.** Wintun 소절은 빌드와 `scripts/adapter-check.ps1` 에서 돌렸다. Qt 소절은 배포물로 띄운 GUI 프로세스의
 모듈 목록으로 판정했다.
 
-배포물에 함께 넣는 런타임은 셋이다. 가상 어댑터를 여는 Wintun, GUI 를 그리는 Qt, 그리고 Qt 와 실행 파일이 쓰는 VC++ 런타임이다.
+배포물에 함께 넣는 런타임은 셋이다. 가상 어댑터를 여는 Wintun, GUI 를 그리는 Qt, 그리고 Qt 와 실행 파일이 쓰는 VC++ 런타임이다. OpenSSL 은 실행 파일에 정적으로 링크하므로 따로 넣는 파일이 없고 고지만 `NOTICE.txt` 에 더한다([`architecture.md`](architecture.md) 11장 외부 의존성).
 
 **배포물 폴더에 그 프로세스가 쓸 수 있어야 한다.** 로컬 기록 파일이 실행 파일 옆 `records` 폴더에,
 로그 파일이 `logs` 폴더에 생기고, 만들지 못하면 기동 실패다([`architecture.md`](architecture.md) 9장 로컬 기록 파일,
@@ -604,13 +604,14 @@ Invoke-NetQuerySafe { Get-NetTCPConnection -LocalPort 25565 -State Listen } |
 이 `0.0.0.0:8000` 을 냈고, 이 개발 기기의 `Test-NetConnection` 이 `TcpTestSucceeded : True` 를
 냈다. 보안 그룹의 인바운드 TCP 8000 은 사람이 콘솔에서 확인했다.
 
-세 가지가 각각 접속을 막는다.
+네 가지가 각각 접속을 막는다.
 
 | 항목 | 증상 |
 |------|------|
 | 보안 그룹에 인바운드 규칙이 없다 | 연결이 타임아웃된다. 거부가 아니라 무응답이다 |
 | 서버가 `127.0.0.1` 에 바인드했다 | 인스턴스 안에서는 되고 밖에서는 안 된다 |
 | 공인 IP 가 재시작으로 바뀌었다 | 10절 |
+| 서버 키가 빌드에 넣은 고정값과 다르다 | 연결은 되지만 요청마다 전송 오류다. 로그의 `control.transport` 에 고정값 불일치가 남는다([`control_plane.md`](control_plane.md) 3.6 TLS) |
 
 **분류: 사람.**
 

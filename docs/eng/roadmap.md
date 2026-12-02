@@ -1490,14 +1490,19 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Mobile client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting |
 | Room admission control | Even with the room code, nobody gets in without the host's acceptance. See "Stretch 1" below ([ADR 0043](decisions/0043-room-admission-control.md)) |
 
-**Order.** The four below are done in this order. If time runs short, cut from the end. The other rows are not done this time.
+**Order.** The five below are done in this order. If time runs short, cut from the end. The other rows are not done this time.
 
 | Order | Item | To decide before starting |
 |:---:|------|------------------|
 | 1 | Room admission control | Nothing. ADR 0043 decided it |
 | 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. After measuring, ADR 0047 set `MAX_PEERS` to 10 |
 | 3 | GUI polish | None. [ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the boundary |
-| 4 | Encryption and peer authentication | Whether to do it, and the crypto library. The library is a product dependency and needs instructor approval (`spec.md` NFR-5). If not done, go only as far as a design ADR |
+| 4 | Control-plane TLS | How the client checks the server certificate, how the Windows client brings in OpenSSL, and how far caller authentication goes this time. A new ADR decides them |
+| 5 | Encryption and peer authentication | The design. A new ADR decides it. If time runs short, go only as far as the design ADR |
+
+Items 4 and 5 use one crypto library, OpenSSL. [`spec.md`](spec.md) NFR-5 and [`architecture.md`](architecture.md) chapter 11 External dependencies own the approval and the provided scope.
+
+> **Why 4 comes before 5.** The public keys of 5 travel over the control plane. Item 4 protects that path first. Item 5 also reuses the work of bringing OpenSSL into the build and the package in 4.
 
 ### Stretch 1: Room admission control
 

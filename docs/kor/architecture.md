@@ -1573,6 +1573,7 @@ Sangtachi/
 | pytest | 제어 서버의 시험 실행과 실패 보고. 배포하는 서버 프로세스는 import 하지 않는다 | **승인됨.** 시험 전용 ([ADR 0014](decisions/0014-제어-서버-시험-pytest와-docker.md)) |
 | DynamoDB local | 제어 서버 로컬 시험의 저장소. Docker 컨테이너로 띄운다 | **승인됨.** 시험 전용 (ADR 0014) |
 | Qt | 최소 GUI의 창, 위젯, 이벤트 루프. 범위는 `spec.md` FR-15 | **승인됨.** 제품 의존성이라 승인 주체는 교수다 |
+| OpenSSL | 클라이언트의 제어 평면 TLS 와 터널 암호화의 암호 기본 요소(AEAD, 키 교환, 키 유도). 암호 알고리즘은 직접 구현하지 않는다([`spec.md`](spec.md) 제외 목록). 쓰는 자리는 [`roadmap.md`](roadmap.md) 스트레치 목표의 순서 표 4, 5 다 | **승인됨.** 제품 의존성이라 승인 주체는 교수다 |
 | matplotlib | `experiments.md` 그래프 그리기. `tools/tm-plot` 만 쓰고 배포하는 프로세스는 import 하지 않는다 | **승인됨.** 분석 전용 ([ADR 0042](decisions/0042-실측-그래프는-분석-도구가-그린다.md)) |
 | mineflayer | 인원 확대 측정의 Minecraft 봇 부하. 측정 도구만 쓰고 제품은 쓰지 않는다 | **승인됨.** 시험 전용 ([ADR 0044](decisions/0044-인원-확대의-호스트-비용-측정과-판정-기준.md)) |
 | Amazon DynamoDB | 방·피어 상태와 지표의 영속 저장 | 외부 관리형 서비스 |

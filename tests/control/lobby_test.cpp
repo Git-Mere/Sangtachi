@@ -2212,6 +2212,48 @@ TEST_CASE("lobby admission: confirm carries only approved peers until confirmed 
     CHECK(sim.count_fail() == 0);
 }
 
+TEST_CASE("lobby admission: a request carries the approval deadline and the help counts it down") {
+    // 마감은 그 상대를 처음 본 때 + 승인 창이다. 걸린 승인 창 타이머와 같은 시각이다 (protocol.md 11장 승인 창).
+    Sim sim;
+    sim.host_settled();
+    sim.advance(kHostReportOpenMs);
+    const PeerView bob = unready_named(21, "Bob");
+    const Millis seen = sim.now;
+    sim.reply(report({bob}));
+    REQUIRE(sim.lobby.join_requests().size() == 1);
+    const JoinRequest request = sim.lobby.join_requests()[0];
+    CHECK(request.deadline_ms == seen + kApprovalWindowMs);
+    CHECK(sim.timers.at(approval(21)) == request.deadline_ms);
+    CHECK(has_guide_with(sim, "within 45 s"));
+
+    // 다음 응답이 와도 마감은 처음 본 때 그대로다.
+    run_until(sim, seen + 30000, {bob});
+    REQUIRE(sim.lobby.join_requests().size() == 1);
+    CHECK(sim.lobby.join_requests()[0].deadline_ms == seen + kApprovalWindowMs);
+    sim.guides.clear();
+    sim.command("help");
+    CHECK(has_guide_with(sim, "Join request: Bob (15 s left)"));
+}
+
+TEST_CASE("lobby: a player awaits the host only while polling get_peers") {
+    Sim host;
+    host.host_settled();
+    CHECK_FALSE(host.lobby.awaiting_host());
+
+    Sim sim;
+    CHECK_FALSE(sim.lobby.awaiting_host());  // 로비
+    sim.player_to_stun();
+    CHECK_FALSE(sim.lobby.awaiting_host());
+    sim.stun_done(true, two_mappings());
+    CHECK_FALSE(sim.lobby.awaiting_host());  // register_candidate 미결
+    sim.reply(registered());
+    CHECK(sim.lobby.awaiting_host());
+    CHECK(has_guide_with(sim, "Waiting for the host to accept you"));
+    sim.advance(kGetPeersPollMs);
+    sim.reply(peers({ready(kHostId, {cand("198.51.100.7", 5000)})}));
+    CHECK_FALSE(sim.lobby.awaiting_host());
+}
+
 TEST_CASE("lobby admission: an approved peer leaves confirm when confirmed, seen ready or gone") {
     for (const std::string_view how : {"confirmed", "ready", "gone"}) {
         INFO("how=" << how);

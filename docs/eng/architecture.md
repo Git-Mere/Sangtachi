@@ -599,10 +599,10 @@ carries only `ROOM` and `FAIL` lines, as before.
 |------|------|
 | Right after the log file is opened (chapter 9 Log output) | `Loading...`. The adapter and the firewall rules take a few seconds. It does not end the line, and it is erased before the next line or the input prompt appears in its place |
 | On entering the lobby after starting without a role, on returning to the lobby, and on `help` in the lobby | The lobby guide. The current name on the header line, and the lobby commands and `quit` below it |
-| On `help` in a room | The room guide. The room code, the name, and the virtual IP on the header line, and `leave`, `help`, `quit` below it. A host also gets the lock state and the host commands above |
-| When a join request first appears (host) | That name, and the `approve`/`reject` commands to answer it |
+| On `help` in a room | The room guide. The room code, the name, and the virtual IP on the header line, and `leave`, `help`, `quit` below it. A host also gets the lock state, the name and the seconds left in the approval window for each join request, and the host commands above |
+| When a join request first appears (host) | That name, the `approve`/`reject` commands to answer it, and the length of the approval window |
 | When the approval window passes and the host rejects (host) | That name |
-| After a `ROOM` line | What to do next and the own virtual IP |
+| After a `ROOM` line | What to do next and the own virtual IP. For a player, what to do next is to wait for the host to accept |
 | When a session enters `CONNECTED` | That counterpart's name |
 | When the name was changed with `name` | The changed name |
 | When a lobby command was not accepted | One line per reason. The `WARN` line above still stays in the log |
@@ -680,16 +680,16 @@ the same commands ([`concurrency.md`](concurrency.md) chapter 1 Threads).
 | Console | Window |
 |------|-----|
 | `--name`, `name <name>` | The name field. Prefilled with the default name. Editable only in the lobby. The format check is the same as `--name`; if it is wrong, no request is sent and the reason is shown on the status line |
-| `host` | The create room button |
+| `host` | The create room button. Sending the request clears the room code field |
 | `join <room code>` | The room code field and the join button. The format check is the same as `--room` |
 | `leave` | The leave room button |
-| `approve <name>`, `reject <name>` | The join request list. One line per request with the name and accept and reject buttons. Present only in a room as host |
-| `lock`, `unlock` | The room lock check box. Enabled only in a room as host while the room has not ended on the server |
+| `approve <name>`, `reject <name>` | The join request lines inside the member list. A cell merging the virtual IP cell and the connection state cell holds the seconds left in the approval window and the `Accept` and `Reject` buttons (Member list below) |
+| `lock`, `unlock` | The room lock check box to the right of the own virtual IP line. Shown only in a room as host, and enabled only while the room has not ended on the server |
 | `quit` | Closing the window. It does not ask for confirmation |
 | `help`, `counters` | None |
 | `ROOM` line | The room code display and a copy button |
 | `FAIL` line | The status line inside the window. It shows the failure code, `<counterpart>`, and the chapter 8 sentence |
-| Lobby guide and room guide | The window state. In a room it shows the room code, the name, and the own virtual IP |
+| Lobby guide and room guide | The window state. In a room it shows the room code, the name, and the own virtual IP. While a player waits for the host to accept, the status line says so with the room code. That wait is while it polls `get_peers` (`control_plane.md` 8.4) |
 | `Loading...` | Shows `Loading...` and disables the buttons until preparation finishes |
 | The startup failure window | A dialog. It shows the `ERROR` line and the log file name, and closing it ends the process. The same applies when the process ends without a human closing it (`concurrency.md` chapter 7 Shutdown in the GUI Build) |
 
@@ -705,11 +705,15 @@ the same commands ([`concurrency.md`](concurrency.md) chapter 1 Threads).
   as in the console build
 - When the window is closed, `Closing...` is shown until cleanup finishes
 
-**Member list.** In a room, one line per member shows the name, the virtual IP, and the connection state. A join request not accepted
-is not in the roster, so it is not in this list and appears only in the join request list above. The source is the roster
+**Member list.** In a room, one line per member shows the name, the virtual IP, and the connection state. The source is the roster
 ([`protocol.md`](protocol.md) 5.7 ROSTER). A player shows the last roster it accepted, and the host shows the roster it sends. The
 connection state is only the two values of bit 0. The own line gets `(you)`. A member dropped from the roster has its line removed. The
-window makes no state that is not in the roster.
+window makes no state that is not in the roster. Above the list it shows the roster size and `MAX_PEERS`.
+
+The host's list adds join request lines below the roster lines. A request not yet accepted is not in the roster. The source of such a line is
+the join requests of the last `host_report` reply (Host commands in a room above). The line has the name and one cell merging the virtual IP cell and the
+connection state cell. That cell holds the seconds left in the approval window and the two buttons. The virtual IP before acceptance is not shown. The seconds left are what remains of the approval window counted from when the request was first
+seen (`protocol.md` chapter 11 Approval window). They do not go below 0. An accepted request enters the roster and becomes a roster line.
 
 > **Why.** The roster is display-only. If the window kept departed members separately, the roster and the screen would say different
 > things.

@@ -27,6 +27,7 @@ void set_requests(ScreenState& state, const std::vector<control::JoinRequest>& r
     for (std::size_t i = 0; i < count; ++i) {
         state.requests[i].peer_id = requests[i].peer_id;
         state.requests[i].name.assign(requests[i].name);
+        state.requests[i].deadline_ms = requests[i].deadline_ms;
     }
     state.request_count = static_cast<std::uint8_t>(count);
 }
@@ -91,29 +92,49 @@ Controls controls(const ScreenState& state) {
     c.name_edit = state.in_lobby;
     c.copy_room = !state.room_id.view().empty();
     const bool host_in_room = !state.in_lobby && state.role == control::LobbyRole::kHost;
-    c.requests = host_in_room;
+    c.host_tools = host_in_room;
     c.lock = host_in_room && state.room_open;
     return c;
 }
 
-std::vector<std::string> request_names(const ScreenState& state) {
-    std::vector<std::string> names;
+std::string member_count_text(const ScreenState& state) {
+    if (state.member_count == 0) {
+        return {};
+    }
+    return "Members " + std::to_string(state.member_count) + " / " + std::to_string(protocol::kMaxPeers);
+}
+
+std::vector<RequestRow> request_rows(const ScreenState& state) {
+    std::vector<RequestRow> rows;
+    // 버튼이 있는 줄이다. 준비 단계가 아니면 다른 버튼처럼 두지 않는다 (architecture.md 3.5 GUI 표).
+    if (state.phase != Phase::kReady || state.in_lobby || state.role != control::LobbyRole::kHost) {
+        return rows;
+    }
     const std::size_t count = std::min<std::size_t>(state.request_count, state.requests.size());
     for (std::size_t i = 0; i < count; ++i) {
-        names.emplace_back(state.requests[i].name.view());
+        const RequestSlot& r = state.requests[i];
+        rows.push_back(RequestRow{std::string(r.name.view()), r.deadline_ms});
     }
-    return names;
+    return rows;
+}
+
+std::string request_state_text(Millis deadline_ms, Millis now_ms) {
+    return std::to_string(control::seconds_left(deadline_ms, now_ms)) + " s";
 }
 
 std::string own_virtual_ip_text(const ScreenState& state) {
     return state.own_virtual_ip == 0 ? std::string() : network::format_ipv4(state.own_virtual_ip);
 }
 
-std::string_view phase_text(const ScreenState& state) {
+std::string phase_text(const ScreenState& state) {
     switch (state.phase) {
         case Phase::kLoading: return "Loading...";
         case Phase::kClosing: return "Closing...";
         case Phase::kReady:
+            if (state.awaiting_host) {
+                return "Waiting for host approval (room " + std::string(state.room_id.view()) + ")...";
+            }
+            break;
         case Phase::kClosed:
         case Phase::kStartupFailed:
         case Phase::kEndedByItself:

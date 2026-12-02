@@ -1496,7 +1496,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 |:---:|------|------------------|
 | 1 | Room admission control | Nothing. ADR 0043 decided it |
 | 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. After measuring, ADR 0047 set `MAX_PEERS` to 10 |
-| 3 | GUI polish | The boundary with "advanced GUI" in the [`spec.md`](spec.md) exclusion list. Write it in an ADR |
+| 3 | GUI polish | None. [ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the boundary |
 | 4 | Encryption and peer authentication | Whether to do it, and the crypto library. The library is a product dependency and needs instructor approval (`spec.md` NFR-5). If not done, go only as far as a design ADR |
 
 ### Stretch 1: Room admission control
@@ -1534,6 +1534,25 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 - Real table. `M - 1` players joining at once all get in within the retries. In the worst minute, with `M - 1` players all waiting for acceptance and polling every 0.5 seconds, reads stay within the table RCU in [`control_plane.md`](control_plane.md) 7.6 (the capacity criterion of [ADR 0047](decisions/0047-room-limit-raised-to-10.md))
 - A `lobby-check` case with capacity `M` in `scripts/test.ps1 -Full`
 - Hole punching is claimed only up to the head count measured with real devices. That field run happens in the stretch field-run batch
+
+### Stretch 3: GUI polish
+
+[ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the scope: the three admission control screens and the member count. The screen rules are owned by
+[`architecture.md`](architecture.md) 3.5 GUI executable and Member list.
+
+**Work.**
+
+- Player: while waiting for the host to accept, say so on the status line and in the console guide
+- Host: move join requests into lines inside the member list, with the seconds left in the approval window and the `Accept` and `Reject` buttons in a cell merging the virtual IP cell and the connection state cell. Move the lock check box to the right of the own virtual IP line
+- Host console: the seconds left in the approval window in the request guide and in the room `help`
+- The member count above the member list
+
+**Verification.**
+
+- Client unit tests. A request's deadline is set by when it was first seen and the approval window. A player's wait is true only while it polls `get_peers`.
+  Request lines come below the roster lines and only for a host. The seconds left do not go below 0. Mutations of the seconds-left count die
+- `scripts/test.ps1 -Full`
+- A human check. Run the accept flow once with a Linux console host and a Windows GUI player, and once with a Windows GUI host and player
 
 ---
 

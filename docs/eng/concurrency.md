@@ -548,7 +548,7 @@ stops the upload from blocking `[loop]`.
 **The GUI build's command queue is the same queue.** The producer is `[gui]` instead of `[console]`.
 
 **The screen queue exists only in the GUI build.** It is the same kind of ring, with `[loop]` as producer and `[gui]` as consumer. One entry is the whole state the window shows.
-It holds whether it is in the lobby, the role, whether a control request is outstanding, the name, the room code, the own virtual IP, the member list, for a host the join request list and the lock state, the last failure line and its number, and the preparation and shutdown stage.
+It holds whether it is in the lobby, the role, whether a control request is outstanding, whether a player waits for the host to accept, the name, the room code, the own virtual IP, the member list, for a host the join requests (for each the name and the approval window deadline) and the lock state, the last failure line and its number, and the preparation and shutdown stage.
 
 - The queue has 4 slots. `[loop]` uses at most 2 of them and leaves the other 2 for the final state after the loop ends (shutting down, finished, or failed). Once the
   loop ends, there is no later iteration to push again
@@ -557,6 +557,7 @@ It holds whether it is in the lobby, the role, whether a control request is outs
 - **The last state is not dropped even when the queue is full.** `[loop]` holds the entry it could not push and pushes it again on the next iteration. If the state changes again in the meantime, the held
   entry is replaced with the new one. `[loop]` does not wait. If it holds an entry, it runs one more iteration after `GUI_POLL_MS`
 - Each time `[gui]` reads, it drains the queue and draws only the last entry. A failure line is shown anew only when its number changed
+- The seconds left in an approval window travel in the entry as a deadline. `[gui]` counts them on each read with the same monotonic clock as `[loop]`. `[loop]` pushes no new entry as the seconds go down
 - `[loop]` does not wake `[gui]`. `[gui]` reads the queue with a timer every `GUI_POLL_MS` (100ms)
 
 > **Why not wake it.** A Qt queued call takes the lock of the receiving thread's event queue. That would bring a lock into `[loop]`. 100ms is not noticeable on a screen a

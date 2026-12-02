@@ -61,10 +61,11 @@ enum class Phase : std::uint8_t {
     kEndedByItself,  // 사람이 닫지 않았는데 끝났다. 기동 실패와 같은 대화 상자다 (concurrency.md 7장 GUI 빌드의 종료)
 };
 
-// 참가 요청 한 줄의 칸 (architecture.md 3.5 GUI 의 참가 요청 목록).
+// 참가 요청 한 줄의 칸 (architecture.md 3.5 멤버 목록의 참가 요청 줄).
 struct RequestSlot {
     std::uint32_t peer_id = 0;
     FixedText<protocol::kMaxNameLen> name;
+    Millis deadline_ms = 0;  // 승인 창이 끝나는 시각. `[loop]` 의 단조 시계다
 
     friend bool operator==(const RequestSlot&, const RequestSlot&) noexcept = default;
 };
@@ -75,6 +76,7 @@ struct ScreenState {
     bool in_lobby = true;
     control::LobbyRole role = control::LobbyRole::kNone;
     bool request_pending = false;
+    bool awaiting_host = false;  // 플레이어가 호스트의 수락을 기다린다 (control::Lobby::awaiting_host)
     FixedText<protocol::kMaxNameLen> name;
     FixedText<8> room_id;              // 방 코드. 받기 전과 로비에서는 비었다
     std::uint32_t own_virtual_ip = 0;  // 0 이면 없다
@@ -141,6 +143,22 @@ struct MemberRow {
 
 [[nodiscard]] std::vector<MemberRow> member_rows(const ScreenState& state);
 
+// 멤버 목록 위의 인원. 명부가 비었으면 빈 문자열이다.
+[[nodiscard]] std::string member_count_text(const ScreenState& state);
+
+// 멤버 목록의 명부 줄 아래에 붙는 참가 요청 줄. 준비 단계의 호스트로 방에 있지 않으면 비었다. 남은 초는 그리는 때마다 바뀌므로 따로 센다.
+struct RequestRow {
+    std::string name;
+    Millis deadline_ms = 0;
+
+    friend bool operator==(const RequestRow&, const RequestRow&) = default;
+};
+
+[[nodiscard]] std::vector<RequestRow> request_rows(const ScreenState& state);
+
+// 참가 요청 줄의 연결 상태 칸에서 버튼 옆의 남은 초. now_ms 는 `[loop]` 와 같은 단조 시계다.
+[[nodiscard]] std::string request_state_text(Millis deadline_ms, Millis now_ms);
+
 // 켤 것.
 struct Controls {
     bool host = false;       // 방 만들기
@@ -148,20 +166,18 @@ struct Controls {
     bool leave = false;      // 방 나가기
     bool name_edit = false;  // 이름 칸
     bool copy_room = false;  // 방 코드 복사
-    bool requests = false;   // 참가 요청 목록과 그 수락·거절 버튼. 호스트로 방에 있을 때만 보인다
-    bool lock = false;       // 방 잠금 체크 상자. 호스트로 방에 있고 방이 서버에서 끝나지 않았을 때
+    bool host_tools = false;  // 잠금 체크 상자가 보인다. 호스트로 방에 있을 때
+    bool lock = false;        // 방 잠금 체크 상자가 켜진다. 거기에 방이 서버에서 끝나지 않았을 때
 };
 
 [[nodiscard]] Controls controls(const ScreenState& state);
 
-// 참가 요청 목록의 이름. 항목의 순서다.
-[[nodiscard]] std::vector<std::string> request_names(const ScreenState& state);
 
 // 자기 가상 IP. 없으면 빈 문자열이다.
 [[nodiscard]] std::string own_virtual_ip_text(const ScreenState& state);
 
-// 단계의 상태 줄. `Loading...`, `Closing...` 이고 그 밖은 비었다.
-[[nodiscard]] std::string_view phase_text(const ScreenState& state);
+// 단계의 상태 줄. `Loading...`, `Closing...` 이고, 플레이어가 호스트의 수락을 기다리면 그 사실과 방 코드다. 그 밖은 비었다.
+[[nodiscard]] std::string phase_text(const ScreenState& state);
 
 // 마지막 실패 줄 (architecture.md 3.5 의 FAIL 줄 형식). 실패가 없었으면 값이 없다.
 [[nodiscard]] std::optional<std::string> fail_text(const ScreenState& state);

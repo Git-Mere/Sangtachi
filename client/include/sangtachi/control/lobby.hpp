@@ -366,7 +366,7 @@ struct ControlReply {
 // 시도마다 새 client_nonce 를 하나 준다. 제품 경로는 generate_client_nonce 다. 실패하면 nullopt.
 using NonceSource = std::function<std::optional<ClientNonce>()>;
 
-// 단조 시계 밀리초. 수립 시간의 기점만 쓴다. 제품 경로는 platform::monotonic_ms 다.
+// 단조 시계 밀리초. 수립 시간의 기점과 참가 요청의 마감 시각에만 쓴다. 제품 경로는 platform::monotonic_ms 다.
 using LobbyClock = std::function<Millis()>;
 
 // 일시 오류 재시도까지의 밀리초 (control_plane.md 8.3). 제품 경로는 random_retry_ms 다.
@@ -403,7 +403,11 @@ struct SessionEvent {
 struct JoinRequest {
     std::uint32_t peer_id = 0;
     std::string name;
+    Millis deadline_ms = 0;  // 승인 창이 끝나는 시각. 로비의 시계다 (protocol.md 11장 승인 창)
 };
+
+// 마감까지 남은 초. 올림이고 마감이 지났으면 0 이다. 승인 창의 남은 초를 콘솔과 GUI 가 같이 센다.
+[[nodiscard]] std::uint64_t seconds_left(Millis deadline_ms, Millis now_ms) noexcept;
 
 // 마지막으로 낸 FAIL 줄의 코드와 <상대>. 줄은 fail_line(code, peer) 와 같다.
 struct LastFail {
@@ -414,7 +418,7 @@ struct LastFail {
 class Lobby {
 public:
     // name 은 처음 표시 이름이다 (architecture.md 3.5 --name). 다음 host 와 join 이 이것을 싣는다.
-    // clock 이 비면 수립 시간의 기점이 0 이다. collect 가 비면 반사 후보만 등록한다(위 경계 표).
+    // clock 이 비면 수립 시간의 기점과 요청을 처음 본 때가 0 이다. collect 가 비면 반사 후보만 등록한다(위 경계 표).
     // retry_delay 가 비면 재시도 간격이 상한 kRetryIntervalMs 다.
     Lobby(NonceSource nonce, std::string name, LobbyClock clock = {},
           CandidateCollector collect = {}, RetryDelay retry_delay = {});
@@ -462,6 +466,9 @@ public:
     [[nodiscard]] const std::vector<std::uint32_t>& departed() const noexcept { return departed_; }
     // 지금의 참가 요청. 마지막 성공 host_report 응답의 순서다. 호스트가 아니면 비었다.
     [[nodiscard]] std::vector<JoinRequest> join_requests() const;
+    // 플레이어가 호스트의 수락을 기다린다. get_peers 를 폴링하는 동안이다 (architecture.md 3.5 GUI 표). 그 단계는
+    // 플레이어에만 있다.
+    [[nodiscard]] bool awaiting_host() const noexcept { return stage_ == LobbyStage::kPolling; }
     // 방의 잠금 상태. 다음 host_report 의 lock 이다 (control_plane.md 4.6).
     [[nodiscard]] bool locked() const noexcept { return locked_; }
     // 활성 세션이 있는 쌍의 수.

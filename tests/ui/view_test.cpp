@@ -113,7 +113,7 @@ TEST_CASE("view: controls follow the case table", "[ui][view]") {
 // ---------------------------------------------------------------- 참가 요청과 잠금 (architecture.md 3.5 GUI 표)
 
 TEST_CASE("view: host controls follow the case table", "[ui][view]") {
-    // 참가 요청 목록은 호스트로 방에 있을 때만, 잠금 체크 상자는 거기에 방이 서버에서 끝나지 않았을 때만.
+    // 잠금 체크 상자는 호스트로 방에 있을 때만 보이고, 거기에 방이 서버에서 끝나지 않았을 때만 켜진다.
     using sangtachi::control::LobbyRole;
     struct Case {
         const char* what;
@@ -121,7 +121,7 @@ TEST_CASE("view: host controls follow the case table", "[ui][view]") {
         bool in_lobby;
         LobbyRole role;
         bool room_open;
-        bool requests;
+        bool host_tools;
         bool lock;
     };
     const Case cases[] = {
@@ -139,26 +139,84 @@ TEST_CASE("view: host controls follow the case table", "[ui][view]") {
         s.role = c.role;
         s.room_open = c.room_open;
         const Controls got = controls(s);
-        CHECK(got.requests == c.requests);
+        CHECK(got.host_tools == c.host_tools);
         CHECK(got.lock == c.lock);
     }
 }
 
 TEST_CASE("view: join requests keep their order and the buttons send the room commands", "[ui][view]") {
-    ScreenState s;
-    set_requests(s, {{21, "Bob"}, {22, "carol_16_chars_x"}});
-    CHECK(request_names(s) == std::vector<std::string>{"Bob", "carol_16_chars_x"});
+    const auto names = [](const ScreenState& s) {
+        std::vector<std::string> out;
+        for (const RequestRow& row : request_rows(s)) {
+            out.push_back(row.name);
+        }
+        return out;
+    };
+    ScreenState s = in_room(kHostId);
+    set_requests(s, {{21, "Bob", 45000}, {22, "carol_16_chars_x", 47000}});
+    CHECK(names(s) == std::vector<std::string>{"Bob", "carol_16_chars_x"});
+    CHECK(request_rows(s)[1] == RequestRow{"carol_16_chars_x", 47000});
     set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}, {6, "f"}, {7, "g"}, {8, "h"}, {9, "i"}});
-    CHECK(request_names(s).size() == 9);  // MAX_PEERS - 1 까지는 싣는다
+    CHECK(names(s).size() == 9);  // MAX_PEERS - 1 까지는 싣는다
     set_requests(s, {{1, "a"}, {2, "b"}, {3, "c"}, {4, "d"}, {5, "e"}, {6, "f"}, {7, "g"}, {8, "h"}, {9, "i"}, {10, "j"}});
-    CHECK(request_names(s).size() == 9);  // MAX_PEERS - 1 을 넘는 것은 싣지 않는다
+    CHECK(names(s).size() == 9);  // MAX_PEERS - 1 을 넘는 것은 싣지 않는다
     set_requests(s, {});
-    CHECK(request_names(s).empty());
+    CHECK(names(s).empty());
 
     CHECK(approve_submit("Bob").lines == std::vector<std::string>{"approve Bob"});
     CHECK(reject_submit("Bob").lines == std::vector<std::string>{"reject Bob"});
     CHECK(lock_submit(true).lines == std::vector<std::string>{"lock"});
     CHECK(lock_submit(false).lines == std::vector<std::string>{"unlock"});
+}
+
+TEST_CASE("view: request rows are only for a host in a room", "[ui][view]") {
+    // architecture.md 3.5 멤버 목록: 호스트의 목록만 명부 줄 아래에 참가 요청 줄을 붙인다.
+    struct Case {
+        const char* what;
+        ScreenState state;
+        std::size_t rows;
+    };
+    const auto with_request = [](ScreenState s) {
+        set_requests(s, {{21, "Bob", 45000}});
+        return s;
+    };
+    ScreenState lobby_host = with_request(in_room(kHostId));
+    lobby_host.in_lobby = true;
+    ScreenState closing_host = with_request(in_room(kHostId));
+    closing_host.phase = Phase::kClosing;
+    const Case cases[] = {
+        {"host in room", with_request(in_room(kHostId)), 1},
+        {"host closing", closing_host, 0},
+        {"player in room", with_request(in_room(kAliceId)), 0},
+        {"host back in lobby", lobby_host, 0},
+    };
+    for (const auto& c : cases) {
+        INFO(c.what);
+        CHECK(request_rows(c.state).size() == c.rows);
+    }
+}
+
+TEST_CASE("view: request countdown rounds up and stops at zero", "[ui][view]") {
+    // 남은 초는 올림이다. 창이 막 열리면 45, 마지막 1 ms 까지 1, 마감부터 0 이다 (protocol.md 11장 승인 창).
+    struct Case {
+        std::uint64_t deadline;
+        std::uint64_t now;
+        std::uint64_t left;
+    };
+    const Case cases[] = {
+        {45000, 0, 45}, {45000, 1, 45}, {45000, 999, 45}, {45000, 1000, 44}, {45000, 44000, 1},
+        {45000, 44999, 1}, {45000, 45000, 0}, {45000, 45001, 0}, {45000, 900000, 0}, {0, 0, 0},
+    };
+    for (const auto& c : cases) {
+        INFO(c.deadline << " " << c.now);
+        CHECK(sangtachi::control::seconds_left(c.deadline, c.now) == c.left);
+    }
+    CHECK(request_state_text(45000, 1000) == "44 s");
+}
+
+TEST_CASE("view: member count shows the roster size against MAX_PEERS", "[ui][view]") {
+    CHECK(member_count_text(ready_lobby()).empty());
+    CHECK(member_count_text(in_room(kHostId)) == "Members 2 / 10");
 }
 
 // ---------------------------------------------------------------- 멤버 줄
@@ -245,6 +303,12 @@ TEST_CASE("view: phase text and own virtual IP", "[ui][view]") {
         s.phase = c.phase;
         CHECK(phase_text(s) == c.text);
     }
+    // 플레이어가 수락을 기다리는 동안은 그 사실이 상태 줄이다. 준비 단계에서만이다.
+    ScreenState waiting = in_room(kAliceId);
+    waiting.awaiting_host = true;
+    CHECK(phase_text(waiting) == "Waiting for host approval (room ABCDEF)...");
+    waiting.phase = Phase::kClosing;
+    CHECK(phase_text(waiting) == "Closing...");
     CHECK(own_virtual_ip_text(ready_lobby()).empty());
     CHECK(own_virtual_ip_text(in_room(kHostId)) == "10.100.0.1");
 }

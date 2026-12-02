@@ -321,6 +321,10 @@ Millis Lobby::now() const {
     return clock_ ? clock_() : 0;
 }
 
+std::uint64_t seconds_left(Millis deadline_ms, Millis now_ms) noexcept {
+    return deadline_ms > now_ms ? (deadline_ms - now_ms + 999) / 1000 : 0;
+}
+
 LobbyActions Lobby::on_start() {
     Batch out;
     show_lobby_guide(out);
@@ -355,8 +359,10 @@ void Lobby::show_room_guide(Batch& out) const {
     if (role_ == LobbyRole::kHost) {
         out.push(GuideLine{locked_ ? "   The room is locked. New players cannot join."
                                    : "   The room is open. New players need your approval."});
+        const Millis t = now();
         for (const JoinRequest& request : join_requests()) {
-            out.push(GuideLine{"   Join request: " + request.name});
+            out.push(GuideLine{"   Join request: " + request.name + " (" +
+                               std::to_string(seconds_left(request.deadline_ms, t)) + " s left)"});
         }
         out.push(GuideLine{"    approve <name> Let a player in"});
         out.push(GuideLine{"    reject <name>  Turn a player away"});
@@ -620,7 +626,8 @@ std::vector<JoinRequest> Lobby::join_requests() const {
     std::vector<JoinRequest> requests;
     for (const PeerView& peer : last_peers_) {
         if (is_request(peer)) {
-            requests.push_back(JoinRequest{peer.peer_id, peer.name});
+            // 승인 창은 그 상대를 처음 본 응답에서 걸었다. 같은 응답이 first_seen_ 을 정했다.
+            requests.push_back(JoinRequest{peer.peer_id, peer.name, first_seen_.at(peer.peer_id) + kApprovalWindowMs});
         }
     }
     return requests;
@@ -936,7 +943,7 @@ void Lobby::on_issued(Batch& out, const Reply<Issued>& reply) {
     if (role_ == LobbyRole::kHost) {
         out.push(GuideLine{"  Room created. Share the room code above with the other players."});
     } else {
-        out.push(GuideLine{"  Joined the room. Connecting to the host..."});
+        out.push(GuideLine{"  Joined the room. Waiting for the host to accept you..."});
     }
     out.push(GuideLine{"  Your virtual IP: " + network::format_ipv4(local_vip_) + ". Type leave to leave the room, quit to exit."});
     out.push(AssignAddress{local_vip_});
@@ -1120,7 +1127,7 @@ void Lobby::on_host_report(Batch& out, const Reply<HostReport>& reply, const Pen
             fields.push_back(field("name", std::string_view(peer.name)));
             out.log(LogLevel::Info, "admission.request", std::move(fields));
             out.push(GuideLine{"  " + peer.name + " wants to join. Type approve " + peer.name + " or reject " +
-                               peer.name + "."});
+                               peer.name + " within " + std::to_string(kApprovalWindowMs / 1000) + " s."});
         }
     }
 

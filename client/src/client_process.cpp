@@ -234,6 +234,7 @@ sangtachi::ui::ScreenState screen_state(const sangtachi::control::Lobby& lobby,
     s.in_lobby = lobby.in_lobby();
     s.role = lobby.role();
     s.request_pending = lobby.request_pending();
+    s.awaiting_host = lobby.awaiting_host();
     s.name.assign(lobby.name());
     s.room_id.assign(lobby.room_id());
     s.own_virtual_ip = lobby.virtual_ip();

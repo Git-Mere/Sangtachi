@@ -13,10 +13,10 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 class QCheckBox;
-class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -35,6 +35,10 @@ protected:
 private:
     void poll();
     void render();
+    // 멤버 목록. 줄이 바뀌었을 때만 표를 다시 만든다. 누르던 버튼이 사라지지 않게 한다.
+    void render_members();
+    // 참가 요청 줄의 남은 초. 새 항목이 없어도 GUI_POLL_MS 마다 다시 센다.
+    void render_countdowns();
     void submit(const Submit& submit);
     // 끝 단계에 왔다. 대화 상자가 있으면 보인 뒤 Qt 루프를 끝낸다.
     void finish();
@@ -44,7 +48,8 @@ private:
     bool closing_ = false;
     std::uint32_t shown_fail_seq_ = 0;
     std::string shown_name_;
-    std::vector<std::string> shown_requests_;  // 참가 요청 목록에 그린 이름
+    std::vector<std::string> shown_rows_;  // 멤버 목록에 그린 줄. 다시 만들지 가리는 열쇠다
+    std::vector<std::pair<QLabel*, Millis>> countdowns_;  // 참가 요청 줄의 상태 글과 그 마감
     std::string note_;  // 상태 줄. 마지막 FAIL 줄이나 칸이 틀린 사유
 
     QTimer timer_;
@@ -56,10 +61,9 @@ private:
     QLabel* room_ = nullptr;
     QPushButton* copy_ = nullptr;
     QLabel* virtual_ip_ = nullptr;
+    QCheckBox* lock_ = nullptr;  // 호스트로 방에 있을 때만 보인다
+    QLabel* member_count_ = nullptr;
     QTableWidget* members_ = nullptr;
-    QGroupBox* host_box_ = nullptr;  // 참가 요청 목록과 잠금. 호스트로 방에 있을 때만 보인다
-    QCheckBox* lock_ = nullptr;
-    QTableWidget* requests_ = nullptr;
     QLabel* status_ = nullptr;
 };
 

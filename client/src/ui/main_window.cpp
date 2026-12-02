@@ -1,13 +1,14 @@
 #include "sangtachi/ui/main_window.hpp"
 
+#include "sangtachi/control/constants.hpp"
 #include "sangtachi/platform/session_end.hpp"
+#include "sangtachi/platform/wait.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -40,25 +41,28 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
     leave_ = new QPushButton("Leave", this);
     room_ = new QLabel(this);
     room_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // 방 코드 자리를 처음부터 잡는다. 안 잡으면 방에 들어가 코드가 보일 때 창이 넓어진다.
+    room_->setMinimumWidth(room_->fontMetrics().horizontalAdvance("Room: WWWWWW"));
     copy_ = new QPushButton("Copy", this);
     virtual_ip_ = new QLabel(this);
+    lock_ = new QCheckBox("Lock room", this);
+    member_count_ = new QLabel(this);
     members_ = new QTableWidget(0, 3, this);
     members_->setHorizontalHeaderLabels({"Name", "Virtual IP", "Status"});
     members_->verticalHeader()->hide();
+    members_->verticalHeader()->setDefaultSectionSize(34);
     members_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     members_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     members_->setSelectionMode(QAbstractItemView::NoSelection);
-    host_box_ = new QGroupBox("Join requests", this);
-    lock_ = new QCheckBox("Lock room (new players cannot join)", host_box_);
-    requests_ = new QTableWidget(0, 3, host_box_);
-    requests_->horizontalHeader()->hide();
-    requests_->verticalHeader()->hide();
-    requests_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    requests_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    requests_->setSelectionMode(QAbstractItemView::NoSelection);
-    auto* host_layout = new QVBoxLayout(host_box_);
-    host_layout->addWidget(lock_);
-    host_layout->addWidget(requests_);
+    // 참가 요청 줄의 두 버튼만 꾸민다. 표의 칸을 채우지 않고 둥근 모서리와 여백으로 버튼으로 보이게 한다 (ADR 0048).
+    members_->setStyleSheet(
+        "QPushButton#accept, QPushButton#reject { border-radius: 6px; padding: 3px 12px; font-weight: 600; }"
+        "QPushButton#accept { background: #2e7d32; color: white; border: 1px solid #1b5e20; }"
+        "QPushButton#accept:hover { background: #388e3c; }"
+        "QPushButton#accept:pressed { background: #1b5e20; }"
+        "QPushButton#reject { background: white; color: #c62828; border: 1px solid #c62828; }"
+        "QPushButton#reject:hover { background: #ffebee; }"
+        "QPushButton#reject:pressed { background: #ffcdd2; }");
     status_ = new QLabel(this);
     status_->setWordWrap(true);
 
@@ -73,16 +77,25 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
     room_row->addWidget(room_, 1);
     room_row->addWidget(copy_);
     room_row->addWidget(leave_);
+    auto* ip_row = new QHBoxLayout;
+    ip_row->addWidget(virtual_ip_, 1);
+    ip_row->addWidget(lock_);
     auto* layout = new QVBoxLayout(this);
     layout->addLayout(grid);
     layout->addLayout(room_row);
-    layout->addWidget(virtual_ip_);
+    layout->addLayout(ip_row);
+    layout->addWidget(member_count_);
     layout->addWidget(members_, 1);
-    layout->addWidget(host_box_);
     layout->addWidget(status_);
 
-    connect(host_, &QPushButton::clicked, this,
-            [this] { submit(host_submit(state_, name_->text().toStdString())); });
+    connect(host_, &QPushButton::clicked, this, [this] {
+        const Submit host = host_submit(state_, name_->text().toStdString());
+        // 방을 만들면 참가하려고 적은 다른 방의 코드를 지운다. 자기 방 코드와 헷갈려 알려 주지 않게 한다.
+        if (host.error.empty()) {
+            room_input_->clear();
+        }
+        submit(host);
+    });
     connect(join_, &QPushButton::clicked, this, [this] {
         submit(join_submit(state_, name_->text().toStdString(), room_input_->text().toStdString()));
     });
@@ -101,6 +114,7 @@ MainWindow::MainWindow(GuiUi& ui) : ui_(ui) {
 void MainWindow::poll() {
     auto latest = ui_.take_latest();
     if (!latest) {
+        render_countdowns();
         return;
     }
     state_ = *latest;
@@ -131,40 +145,82 @@ void MainWindow::render() {
     const std::string vip = own_virtual_ip_text(state_);
     virtual_ip_->setText(vip.empty() ? QString() : "Your virtual IP: " + to_qt(vip));
 
-    const auto rows = member_rows(state_);
-    members_->setRowCount(static_cast<int>(rows.size()));
-    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-        const MemberRow& row = rows[static_cast<std::size_t>(i)];
-        members_->setItem(i, 0, new QTableWidgetItem(to_qt(row.name)));
-        members_->setItem(i, 1, new QTableWidgetItem(to_qt(row.virtual_ip)));
-        members_->setItem(i, 2, new QTableWidgetItem(to_qt(row.state)));
-    }
-
-    host_box_->setVisible(c.requests);
+    lock_->setVisible(c.host_tools);
     lock_->setEnabled(c.lock);
     lock_->setChecked(state_.locked);
-    const std::vector<std::string> names = request_names(state_);
-    if (names != shown_requests_) {
-        shown_requests_ = names;
-        requests_->setRowCount(static_cast<int>(names.size()));
-        for (int i = 0; i < static_cast<int>(names.size()); ++i) {
-            const std::string& name = names[static_cast<std::size_t>(i)];
-            requests_->setItem(i, 0, new QTableWidgetItem(to_qt(name)));
-            auto* approve = new QPushButton("Accept", requests_);
-            auto* reject = new QPushButton("Reject", requests_);
-            connect(approve, &QPushButton::clicked, this, [this, name] { submit(approve_submit(name)); });
-            connect(reject, &QPushButton::clicked, this, [this, name] { submit(reject_submit(name)); });
-            requests_->setCellWidget(i, 1, approve);
-            requests_->setCellWidget(i, 2, reject);
-        }
-    }
+    const std::string count = member_count_text(state_);
+    member_count_->setText(to_qt(count));
+    member_count_->setVisible(!count.empty());
+    render_members();
 
     if (fail_is_new(shown_fail_seq_, state_)) {
         note_ = fail_text(state_).value_or(std::string());
         shown_fail_seq_ = state_.fail_seq;
     }
-    const std::string_view phase = phase_text(state_);
-    status_->setText(to_qt(phase.empty() ? std::string_view(note_) : phase));
+    const std::string phase = phase_text(state_);
+    status_->setText(to_qt(phase.empty() ? note_ : phase));
+}
+
+void MainWindow::render_members() {
+    const std::vector<MemberRow> members = member_rows(state_);
+    const std::vector<RequestRow> requests = request_rows(state_);
+    std::vector<std::string> key;
+    for (const MemberRow& row : members) {
+        key.push_back(row.name + "|" + row.virtual_ip + "|" + std::string(row.state));
+    }
+    for (const RequestRow& row : requests) {
+        key.push_back(row.name + "|" + std::to_string(row.deadline_ms));
+    }
+    if (key == shown_rows_) {
+        render_countdowns();
+        return;
+    }
+    shown_rows_ = std::move(key);
+    countdowns_.clear();
+    members_->clearSpans();
+    members_->setRowCount(0);  // 칸의 위젯도 지운다
+    members_->setRowCount(static_cast<int>(members.size() + requests.size()));
+    int i = 0;
+    for (const MemberRow& row : members) {
+        members_->setItem(i, 0, new QTableWidgetItem(to_qt(row.name)));
+        members_->setItem(i, 1, new QTableWidgetItem(to_qt(row.virtual_ip)));
+        members_->setItem(i, 2, new QTableWidgetItem(to_qt(row.state)));
+        ++i;
+    }
+    for (const RequestRow& row : requests) {
+        members_->setItem(i, 0, new QTableWidgetItem(to_qt(row.name)));
+        // 수락 전에는 가상 IP 를 보이지 않는다. 가상 IP 칸과 연결 상태 칸을 합쳐 남은 초와 버튼을 둔다 (ADR 0048).
+        members_->setSpan(i, 1, 1, 2);
+        auto* cell = new QWidget(members_);
+        auto* text = new QLabel(cell);
+        text->setMinimumWidth(text->fontMetrics().horizontalAdvance(to_qt(request_state_text(control::kApprovalWindowMs, 0))));
+        auto* accept = new QPushButton("Accept", cell);
+        auto* reject = new QPushButton("Reject", cell);
+        accept->setObjectName("accept");
+        reject->setObjectName("reject");
+        accept->setCursor(Qt::PointingHandCursor);
+        reject->setCursor(Qt::PointingHandCursor);
+        const std::string name = row.name;
+        connect(accept, &QPushButton::clicked, this, [this, name] { submit(approve_submit(name)); });
+        connect(reject, &QPushButton::clicked, this, [this, name] { submit(reject_submit(name)); });
+        auto* cell_layout = new QHBoxLayout(cell);
+        cell_layout->setContentsMargins(6, 2, 6, 2);
+        cell_layout->setSpacing(6);
+        cell_layout->addWidget(text, 1);
+        cell_layout->addWidget(accept);
+        cell_layout->addWidget(reject);
+        members_->setCellWidget(i, 1, cell);
+        countdowns_.emplace_back(text, row.deadline_ms);
+        ++i;
+    }
+    render_countdowns();
+}
+
+void MainWindow::render_countdowns() {
+    const auto now = static_cast<Millis>(platform::monotonic_ms());
+    for (const auto& [label, deadline] : countdowns_) {
+        label->setText(to_qt(request_state_text(deadline, now)));
+    }
 }
 
 void MainWindow::submit(const Submit& submit) {

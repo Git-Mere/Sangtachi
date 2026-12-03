@@ -7,6 +7,10 @@ docs/kor/architecture.md 3.4 텔레메트리 서비스의 같은 인스턴스의
         --table my-table --region us-west-2
     python tools/cp-deploy/deploy.py --target tm --host 203.0.113.10 --key path/to/key.pem \
         --table my-telemetry-table --cp-table my-table --region us-west-2
+    python tools/cp-deploy/deploy.py --init-tls --host 203.0.113.10 --key path/to/key.pem
+
+--init-tls 는 인스턴스에서 서버 키와 자체 서명 인증서를 처음 한 번 만들고 고정값을 낸다(control_plane.md 3.6 TLS).
+서비스는 건드리지 않는다. 키가 이미 있으면 멈춘다. 배포는 그 키가 있어야 한다.
 
 하는 일:
     1. 입력을 검사한다. 모르면 멈춘다
@@ -23,7 +27,8 @@ docs/kor/architecture.md 3.4 텔레메트리 서비스의 같은 인스턴스의
        - 설정을 바꾸기 시작한 뒤 어디서든 실패하거나 끊기면 앞 릴리스와 앞 설정으로 되돌린다. 처음
          배포였으면 서비스를 멈추고 지운다
        - 텔레메트리 대상은 서비스가 뜬 뒤 journald 전체 상한 드롭인을 쓴다(인스턴스 전체 설정)
-    5. 이 기기에서 그 주소의 TCP 포트로 요청 하나를 보내 응답을 본다. 저장소에 쓰지 않는 요청이다
+    5. 인스턴스의 인증서를 읽어 고정값을 낸다
+    6. 이 기기에서 그 주소의 포트로 TLS 연결을 열어 고정값을 확인하고 요청 하나를 보내 응답을 본다. 저장소에 쓰지 않는 요청이다
 
 자격 증명은 다루지 않는다. 인스턴스의 IAM 역할을 쓴다(control_plane.md 7.6). 공개 레포라 주소,
 키 경로, 테이블 이름은 인자로만 받는다.
@@ -32,16 +37,18 @@ docs/kor/architecture.md 3.4 텔레메트리 서비스의 같은 인스턴스의
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import http.client
 import ipaddress
 import json
 import re
 import shlex
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,22 +63,26 @@ class Target:
     port: int                # 유닛은 포트 변수를 주지 않아 기본값을 쓴다
     limits: tuple[str, ...]  # 유닛의 자원 제한 줄
     description: str
+    env_prefix: str          # 설정 변수의 접두사. 인증서와 키 경로 변수가 <접두사>_TLS_CERT, <접두사>_TLS_KEY 다
 
 
 TARGETS = {
     # control_plane.md 7.6. 제어 서버 유닛에는 자원 제한을 걸지 않는다(architecture.md 3.4 같은 인스턴스의 자원).
     "cp": Target("sangtachi-cp", ("control-server/controlplane", "control-server/requirements.txt"),
-                 "controlplane", 8000, (), "Sangtachi control plane (docs/kor/control_plane.md)"),
+                 "controlplane", 8000, (), "Sangtachi control plane (docs/kor/control_plane.md)", "SANGTACHI_CP"),
     # architecture.md 3.4. 텔레메트리는 제어 서버의 HTTP 와 수락 루프 코드를 import 하므로 controlplane 을 같이 싣는다.
     "tm": Target("sangtachi-tm", ("control-server/controlplane", "telemetry-server/telemetry",
                                   "telemetry-server/requirements.txt"),
                  "telemetry", 8001, ("MemoryMax=256M", "CPUQuota=20%", "IOWeight=50"),
-                 "Sangtachi telemetry (docs/kor/architecture.md 3.4)"),
+                 "Sangtachi telemetry (docs/kor/architecture.md 3.4)", "SANGTACHI_TM"),
 }
 PORT = TARGETS["cp"].port  # control_plane.md 2.6 CONTROL_PORT
 
 # architecture.md 3.4 같은 인스턴스의 자원. journald 전체 사용량. 영속(/var/log/journal)과 휘발(/run/log/journal) 둘 다 묶는다. 인스턴스 전체 설정이라 제어 서버 로그도 같이 묶인다.
 JOURNALD_DROPIN = "[Journal]\nSystemMaxUse=200M\nRuntimeMaxUse=200M\n"
+
+# control_plane.md 3.6 TLS. 두 서비스가 같은 키를 쓴다. 키는 root 만 읽고, systemd 가 서비스마다 자격 증명으로 넘긴다.
+TLS_DIR = "/etc/sangtachi-tls"
 
 _TABLE = re.compile(r"[A-Za-z0-9_.-]{3,255}")       # DynamoDB 테이블 이름 규칙
 _REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # us-west-2 꼴
@@ -102,17 +113,21 @@ def check_args(ns: argparse.Namespace) -> argparse.Namespace:
     key = Path(ns.key)
     if not key.is_file():
         raise DeployError("--key 파일이 없다")
-    if not _TABLE.fullmatch(ns.table):
+    if not _USER.fullmatch(ns.user):
+        raise DeployError("--user 형식이 아니다")
+    if ns.init_tls:
+        if (ns.table, ns.cp_table, ns.region) != (None, None, None):
+            raise DeployError("--init-tls 는 --table, --cp-table, --region 을 받지 않는다. 서비스를 건드리지 않는다")
+        return ns
+    if ns.table is None or not _TABLE.fullmatch(ns.table):
         raise DeployError("--table 은 DynamoDB 테이블 이름 형식이어야 한다")
     if ns.target == "tm":
         if ns.cp_table is None or not _TABLE.fullmatch(ns.cp_table):
             raise DeployError("--target tm 은 --cp-table 에 DynamoDB 테이블 이름을 받아야 한다")
     elif ns.cp_table is not None:
         raise DeployError("--cp-table 은 --target tm 에만 쓴다")
-    if not _REGION.fullmatch(ns.region):
+    if ns.region is None or not _REGION.fullmatch(ns.region):
         raise DeployError("--region 은 us-west-2 꼴이어야 한다")
-    if not _USER.fullmatch(ns.user):
-        raise DeployError("--user 형식이 아니다")
     return ns
 
 
@@ -135,6 +150,8 @@ def env_text(ns: argparse.Namespace) -> str:
 
 
 def unit_text(target: Target) -> str:
+    """서비스 유닛. 인증서와 키는 LoadCredential 로 넘긴다. 서비스 사용자는 키 원본을 읽지 못하고 systemd 가 이 서비스만
+    읽는 자리(%d)에 둔 사본을 읽는다. 경로 변수는 %d 를 풀어야 하므로 설정 파일이 아니라 유닛에 둔다."""
     base = f"/opt/{target.service}"
     limits = "".join(line + "\n" for line in target.limits)
     return f"""[Unit]
@@ -146,6 +163,10 @@ Wants=network-online.target
 User={target.service}
 Group={target.service}
 EnvironmentFile=/etc/{target.service}.env
+LoadCredential=tls-cert:{TLS_DIR}/cert.pem
+LoadCredential=tls-key:{TLS_DIR}/key.pem
+Environment={target.env_prefix}_TLS_CERT=%d/tls-cert
+Environment={target.env_prefix}_TLS_KEY=%d/tls-key
 WorkingDirectory={base}/current
 ExecStart={base}/current/.venv/bin/python -m {target.module}
 Restart=always
@@ -178,7 +199,7 @@ def ssh_base(ns: argparse.Namespace) -> list[str]:
 
 REMOTE_SCRIPT = r"""
 set -euo pipefail
-SHA="$1"; SERVICE="$2"; UPDIR="$3"
+SHA="$1"; SERVICE="$2"; UPDIR="$3"; TLS_DIR="$4"
 TARBALL="$UPDIR/app.tar.gz"
 BASE="/opt/$SERVICE"
 REL="$BASE/releases/$SHA"
@@ -290,6 +311,11 @@ if [ -e "$ENVF.prev" ] || [ -e "$UNIT.prev" ]; then
   echo "$ENVF.prev 나 $UNIT.prev 가 남아 있다. 앞 배포의 되돌리기가 실패한 흔적이다. 확인한 뒤 지우고 다시 하라" >&2
   exit 1
 fi
+# 키가 없으면 새 서버가 뜨지 못한다. 바꾸기 전에 멈춘다. 키를 만드는 것은 --init-tls 다.
+if ! sudo test -f "$TLS_DIR/key.pem" || ! sudo test -f "$TLS_DIR/cert.pem"; then
+  echo "$TLS_DIR 에 key.pem 과 cert.pem 이 없다. 먼저 deploy.py --init-tls 로 만든다" >&2
+  exit 1
+fi
 
 if ! python3 -c 'import ensurepip' 2>/dev/null; then
   sudo apt-get update -qq
@@ -350,6 +376,34 @@ fi
 """
 
 
+# 서버 키와 자체 서명 인증서를 처음 한 번 만든다(control_plane.md 3.6 TLS). 키는 인스턴스 밖으로 나가지 않는다.
+# 있으면 멈춘다. 키를 바꾸면 고정값이 바뀌어 배포 빌드를 다시 지어야 하므로 이 도구가 덮어쓰지 않는다.
+TLS_INIT_SCRIPT = r"""
+set -euo pipefail
+TLS_DIR="$1"
+# 둘이 같이 돌면 서로의 키를 덮을 수 있다. 확인부터 게시까지 잠금 안에서 한다.
+exec 9>/run/lock/sangtachi-tls-init.lock
+if ! flock -n 9; then
+  echo "다른 --init-tls 가 돌고 있다" >&2
+  exit 1
+fi
+if sudo test -e "$TLS_DIR"; then
+  echo "$TLS_DIR 가 이미 있다. 덮어쓰지 않는다" >&2
+  exit 1
+fi
+# 키와 인증서를 옆 폴더에 다 만든 뒤 폴더 이름을 한 번에 바꾼다. 반쪽만 놓인 상태가 없다.
+TMP="$(sudo mktemp -d "$(dirname "$TLS_DIR")/.$(basename "$TLS_DIR").new.XXXXXX")"
+trap 'sudo rm -rf -- "$TMP"' EXIT
+sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 36500 -subj /CN=sangtachi \
+  -keyout "$TMP/key.pem" -out "$TMP/cert.pem"
+sudo chmod 0600 "$TMP/key.pem"
+sudo chmod 0644 "$TMP/cert.pem"
+sudo chmod 0755 "$TMP"
+sudo mv -T "$TMP" "$TLS_DIR"
+echo "서버 키와 인증서를 만들었다: $TLS_DIR"
+"""
+
+
 _UPDIR = re.compile(r"/tmp/cp-deploy\.[A-Za-z0-9]{6,}")
 
 
@@ -380,7 +434,7 @@ def remote_deploy(ns: argparse.Namespace, sha: str) -> str:
                 local.append(path)
             run(["scp", "-i", ns.key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *map(str, local),
                  f"{ns.user}@{ns.host}:{updir}/"])
-        args = " ".join(shlex.quote(a) for a in (sha, target.service, updir))
+        args = " ".join(shlex.quote(a) for a in (sha, target.service, updir, TLS_DIR))
         return run([*ssh_base(ns), f"bash -s -- {args}"], input_text=REMOTE_SCRIPT, timeout=900)
     except BaseException:
         # 원격 스크립트가 시작하지 못하면 그 스크립트의 정리가 없다. 여기서도 지운다. 이미 지워졌으면 아무 일도 없다.
@@ -388,23 +442,72 @@ def remote_deploy(ns: argparse.Namespace, sha: str) -> str:
         raise
 
 
-def post(url: str, body: bytes, timeout: float = 5.0) -> dict:
-    req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
+def instance_pin(ns: argparse.Namespace) -> str:
+    """인스턴스의 인증서를 읽어 고정값을 낸다. 인증서는 공개 정보다."""
+    pem = run([*ssh_base(ns), f"cat {TLS_DIR}/cert.pem"])
+    return spki_pin(ssl.PEM_cert_to_DER_cert(pem))
+
+
+def _der_item(data: bytes, at: int) -> tuple[int, int, int]:
+    """DER 원소 하나. (태그, 내용 시작, 내용 끝)."""
+    tag = data[at]
+    n = data[at + 1]
+    at += 2
+    if n & 0x80:
+        size = int.from_bytes(data[at:at + (n & 0x7F)], "big")
+        at += n & 0x7F
+    else:
+        size = n
+    return tag, at, at + size
+
+
+def spki_pin(cert_der: bytes) -> str:
+    """인증서의 SubjectPublicKeyInfo DER 의 SHA-256 을 sha256//<base64> 로 (control_plane.md 3.6 고정값)."""
+    _, cert_at, _ = _der_item(cert_der, 0)       # Certificate
+    _, at, _ = _der_item(cert_der, cert_at)      # tbsCertificate
+    tag, _, end = _der_item(cert_der, at)
+    if tag == 0xA0:                              # [0] version 은 있을 수도 없을 수도 있다
+        at = end
+    for _ in range(5):                           # serialNumber, signature, issuer, validity, subject
+        at = _der_item(cert_der, at)[2]
+    spki_end = _der_item(cert_der, at)[2]
+    return "sha256//" + base64.b64encode(hashlib.sha256(cert_der[at:spki_end]).digest()).decode("ascii")
+
+
+def tls_context() -> ssl.SSLContext:
+    """클라이언트와 같은 확인이다(control_plane.md 3.6). CA 와 이름은 보지 않고 post 가 고정값만 본다."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+_TLS = tls_context()
+
+
+def post(host: str, port: int, path: str, body: bytes, pin: str, *, timeout: float = 5.0,
+         source: str | None = None) -> dict:
+    """TLS 로 요청 하나. 고정값을 확인한 뒤에만 요청을 보낸다. 오류 응답도 본문을 읽는다. source 가 있으면 그 주소에 bind 한다."""
+    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=_TLS,
+                                       source_address=None if source is None else (source, 0))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = resp.read()
-    except urllib.error.HTTPError as exc:
-        payload = exc.read()
-    return json.loads(payload)
+        conn.connect()
+        got = spki_pin(conn.sock.getpeercert(binary_form=True))
+        if got != pin:
+            raise DeployError(f"서버의 고정값이 다르다: {got}")
+        conn.request("POST", path, body, {"Content-Type": "application/json"})
+        return json.loads(conn.getresponse().read())
+    finally:
+        conn.close()
 
 
-def smoke(host: str, timeout: float = 5.0) -> dict:
+def smoke(host: str, pin: str, timeout: float = 5.0) -> dict:
     """없는 방의 get_peers 를 보낸다. 형식은 맞으므로 room_not_found 가 와야 한다.
 
     속도 제한 예산(6.4)을 하나 쓴다. 저장소를 한 번 읽고 아무것도 쓰지 않는다.
     """
     body = json.dumps({"room_id": "ZZZZZZ", "peer_id": 1, "peer_token": "0" * 32}).encode()
-    data = post(f"http://{host}:{PORT}/v1/get_peers", body, timeout)
+    data = post(host, PORT, "/v1/get_peers", body, pin, timeout=timeout)
     if data.get("error") != "room_not_found":
         raise DeployError(f"연기 시험의 응답이 room_not_found 가 아니다: {data!r}")
     return data
@@ -414,9 +517,9 @@ def smoke(host: str, timeout: float = 5.0) -> dict:
 TM_SMOKE_BODY = b'{"v":2}'
 
 
-def smoke_tm(host: str, timeout: float = 5.0) -> dict:
+def smoke_tm(host: str, pin: str, timeout: float = 5.0) -> dict:
     """텔레메트리에 쓰기 없는 report 를 보낸다. bad_request 가 와야 한다. 출발지 예산(3.4)을 하나 쓴다."""
-    data = post(f"http://{host}:{TARGETS['tm'].port}/v1/report", TM_SMOKE_BODY, timeout)
+    data = post(host, TARGETS["tm"].port, "/v1/report", TM_SMOKE_BODY, pin, timeout=timeout)
     if data.get("error") != "bad_request":
         raise DeployError(f"연기 시험의 응답이 bad_request 가 아니다: {data!r}")
     return data
@@ -427,18 +530,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target", choices=sorted(TARGETS), default="cp", help="cp 는 제어 서버, tm 은 텔레메트리 서비스")
     p.add_argument("--host", required=True)
     p.add_argument("--key", required=True)
-    p.add_argument("--table", required=True, help="그 대상의 테이블. tm 이면 텔레메트리 테이블")
+    p.add_argument("--table", help="그 대상의 테이블. tm 이면 텔레메트리 테이블. 배포에 필수")
     p.add_argument("--cp-table", help="tm 이 방 대조로 읽는 제어 평면 테이블")
-    p.add_argument("--region", required=True)
+    p.add_argument("--region", help="배포에 필수")
     p.add_argument("--user", default="ubuntu")
+    p.add_argument("--init-tls", action="store_true", help="인스턴스에서 서버 키와 인증서를 처음 만든다. 배포는 하지 않는다")
     ns = p.parse_args(argv)
     try:
         check_args(ns)
+        if ns.init_tls:
+            print(run([*ssh_base(ns), f"bash -s -- {shlex.quote(TLS_DIR)}"], input_text=TLS_INIT_SCRIPT).strip())
+            print("고정값", instance_pin(ns))
+            print("VERDICT: pass")
+            return 0
         sha = committed_sha(TARGETS[ns.target])
         print(f"배포 대상 {TARGETS[ns.target].service} 커밋 {sha}")
         print(remote_deploy(ns, sha).strip())
+        pin = instance_pin(ns)
+        print("고정값", pin)
         time.sleep(1)
-        print("연기 시험:", (smoke_tm if ns.target == "tm" else smoke)(ns.host))
+        print("연기 시험:", (smoke_tm if ns.target == "tm" else smoke)(ns.host, pin))
     except DeployError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1

@@ -12,6 +12,8 @@ import deploy  # noqa: E402
 # 텔레메트리 관련 행은 두 서버 패키지를 import 한다. 시험 순서에 기대지 않게 여기서 경로를 건다.
 sys.path.insert(0, str(deploy.REPO / "control-server"))
 sys.path.insert(0, str(deploy.REPO / "telemetry-server"))
+sys.path.insert(0, str(deploy.REPO / "control-server" / "tests"))
+import tlskit  # noqa: E402  시험용 인증서와 그 고정값
 
 HOSTS = [
     ("100.20.98.101", True, "공인 유니캐스트"),
@@ -46,7 +48,7 @@ def ns(tmp_path, **over):
     key = tmp_path / "k.pem"
     key.write_text("x")
     base = dict(host="100.20.98.101", key=str(key), table="sangtachi-control-plane", region="us-west-2",
-                user="ubuntu", target="cp", cp_table=None)
+                user="ubuntu", target="cp", cp_table=None, init_tls=False)
     base.update(over)
     return argparse.Namespace(**base)
 
@@ -66,6 +68,14 @@ ARGS = [
     ({"target": "tm", "table": "sangtachi-telemetry"}, False),
     ({"target": "tm", "table": "sangtachi-telemetry", "cp_table": "x;id"}, False),
     ({"target": "tm", "table": "a b", "cp_table": "sangtachi-control-plane"}, False),
+    ({"table": None}, False),
+    ({"region": None}, False),
+    ({"init_tls": True, "table": None, "region": None}, True),
+    ({"init_tls": True}, False),
+    ({"init_tls": True, "table": None, "region": None, "cp_table": "sangtachi-control-plane"}, False),
+    ({"init_tls": True, "table": None, "region": "us-west-2"}, False),
+    ({"init_tls": True, "table": None, "region": None, "user": "root$(id)"}, False),
+    ({"init_tls": True, "table": None, "region": None, "key": "no-such-file.pem"}, False),
 ]
 
 
@@ -105,6 +115,24 @@ def test_tm_unit():
     assert "User=sangtachi-tm" in lines and "Group=sangtachi-tm" in lines
     assert "EnvironmentFile=/etc/sangtachi-tm.env" in lines
     assert "Restart=always" in lines
+
+
+@pytest.mark.parametrize("target,prefix", [("cp", "SANGTACHI_CP"), ("tm", "SANGTACHI_TM")])
+def test_unit_passes_tls_files_as_credentials(target, prefix):
+    """control_plane.md 7.6, architecture.md 3.4 의 인증서·키 경로 변수. 키 원본은 root 만 읽고 systemd 가 사본을 넘긴다."""
+    lines = unit_lines(target)
+    service = lines[lines.index("[Service]"):lines.index("[Install]")]
+    assert "LoadCredential=tls-cert:/etc/sangtachi-tls/cert.pem" in service
+    assert "LoadCredential=tls-key:/etc/sangtachi-tls/key.pem" in service
+    assert f"Environment={prefix}_TLS_CERT=%d/tls-cert" in service
+    assert f"Environment={prefix}_TLS_KEY=%d/tls-key" in service
+
+
+def test_spki_pin_matches_test_certificate():
+    """시험 인증서의 고정값(tls/pin.txt)은 control-server 시험이 따로 확인한다. 같은 값이 나와야 한다."""
+    der = tlskit.CERT.read_bytes()
+    pin = deploy.spki_pin(__import__("ssl").PEM_cert_to_DER_cert(der.decode("ascii")))
+    assert pin == tlskit.PIN_FILE.read_text(encoding="ascii").strip()
 
 
 def test_env_files(tmp_path):
@@ -163,8 +191,11 @@ def test_verify_load_record_is_valid_and_out_of_metrics():
     assert samples(r) == []
 
 
+PIN = "sha256//" + "A" * 43 + "="
+
+
 def vns(**over):
-    base = dict(host="100.20.98.101", target="tm", tm_load=60, tm_rate=5.0, tm_sources=0)
+    base = dict(host="100.20.98.101", target="tm", tm_load=60, tm_rate=5.0, tm_sources=0, pin=PIN)
     base.update(over)
     return argparse.Namespace(**base)
 
@@ -184,6 +215,11 @@ VERIFY_ARGS = [
     ({"tm_rate": 50.0}, True, "초당 상한"),
     ({"tm_rate": 50.5}, False, "초당 상한 초과"),
     ({"target": "cp", "tm_load": 0, "tm_rate": 0.0}, True, "제어 서버 대상은 tm-rate 를 보지 않는다"),
+    ({"pin": "sha256//" + "A" * 44}, False, "고정값 끝이 = 가 아니다"),
+    ({"pin": "sha256//" + "A" * 42 + "="}, False, "고정값이 짧다"),
+    ({"pin": "sha1//" + "A" * 43 + "="}, False, "sha256 이 아니다"),
+    ({"pin": "A" * 43 + "="}, False, "접두사 없음"),
+    ({"pin": PIN + " "}, False, "뒤 공백"),
 ]
 
 
@@ -198,15 +234,16 @@ def test_verify_check_args(over, ok, note):
             verify.check_args(vns(**over))
 
 
-def test_verify_tm_load_rotates_loopback_sources(monkeypatch):
-    """진짜 텔레메트리 수락 루프를 루프백에 띄우고 tm_load 를 출발지 셋으로 보낸다. 서버의 출발지 표에 그 셋이 따로 잡혀야 한다."""
+def run_tm_server(monkeypatch, work):
+    """진짜 텔레메트리 수락 루프를 시험 인증서로 루프백에 띄우고 work() 를 스레드에서 돌린다. (서버, work 의 결과)."""
     import asyncio
     import dataclasses
 
     import verify
     from telemetry import server as tms
 
-    server = tms.build_server(lambda req: {}, lambda: {}, global_rate=tms.GlobalRate(per_s=1000))
+    server = tms.build_server(lambda req: {}, lambda: {}, global_rate=tms.GlobalRate(per_s=1000),
+                              ssl_context=tlskit.server_context())
 
     async def go():
         stop = asyncio.Event()
@@ -215,15 +252,38 @@ def test_verify_tm_load_rotates_loopback_sources(monkeypatch):
         port = await ready
         monkeypatch.setitem(verify.TARGETS, "tm", dataclasses.replace(verify.TARGETS["tm"], port=port))
         try:
-            return await asyncio.to_thread(verify.tm_load, "127.0.0.1", 1, 9.0, 3)
+            return await asyncio.to_thread(work)
         finally:
             stop.set()
             await task
 
-    out = asyncio.run(go())
+    return server, asyncio.run(go())
+
+
+def test_verify_tm_load_rotates_loopback_sources(monkeypatch):
+    """tm_load 를 출발지 셋으로 보낸다. 서버의 출발지 표에 그 셋이 따로 잡혀야 한다."""
+    import verify
+    from telemetry import server as tms
+
+    monkeypatch.setattr(verify, "PIN", tlskit.PIN_FILE.read_text(encoding="ascii").strip())
+    server, out = run_tm_server(monkeypatch, lambda: verify.tm_load("127.0.0.1", 1, 9.0, 3))
     assert "sources=3" in out[0] and "'ok'" in out[0] and "rate_limited" not in out[0]
     srcs = verify.loopback_sources(3)
     assert srcs == ["127.0.0.2", "127.0.0.3", "127.0.0.4"]
     spent = [tms.RATE_LIMIT_BUCKET - server.rate.peek(s) for s in srcs]
     assert all(n >= 2 for n in spent) and max(spent) - min(spent) <= 1
     assert server.rate.peek("127.0.0.1") is None
+
+
+def test_post_does_not_send_on_pin_mismatch(monkeypatch):
+    """control_plane.md 3.6: 고정값이 다르면 요청을 보내지 않는다. 서버의 출발지 표에 그 출발지가 잡히지 않아야 한다."""
+    import verify
+
+    monkeypatch.setattr(verify, "PIN", PIN)
+
+    def work():
+        with pytest.raises(deploy.DeployError, match="고정값"):
+            verify.report("127.0.0.1", b'{"v":2}', "127.0.0.2")
+
+    server, _ = run_tm_server(monkeypatch, work)
+    assert server.rate.peek("127.0.0.2") is None

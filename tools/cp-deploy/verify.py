@@ -1,9 +1,11 @@
 """배포한 제어 서버에 연산 다섯을 실제로 돌린다. roadmap.md Phase 3 검증의 "배포" 묶음 가운데
 연산이 권한 오류 없이 도는지와 연산별 지연을 본다.
 
-    python tools/cp-deploy/verify.py --host 203.0.113.10 [--players 4] [--concurrent]
-    python tools/cp-deploy/verify.py --target tm --host 203.0.113.10 [--tm-load SECONDS] [--tm-rate R]
-    python3 verify.py --target tm --host 127.0.0.1 --tm-load SECONDS --tm-rate R --tm-sources N   (인스턴스 안)
+    python tools/cp-deploy/verify.py --host 203.0.113.10 --pin sha256//... [--players 4] [--concurrent]
+    python tools/cp-deploy/verify.py --target tm --host 203.0.113.10 --pin sha256//... [--tm-load SECONDS] [--tm-rate R]
+    python3 verify.py --target tm --host 127.0.0.1 --pin sha256//... --tm-load SECONDS --tm-rate R --tm-sources N   (인스턴스 안)
+
+--pin 은 deploy.py 가 낸 고정값이다. 연결마다 서버 인증서가 그 값인지 확인한 뒤에만 요청을 보낸다(control_plane.md 3.6).
 
 방 하나를 만들고 플레이어를 넣고 후보를 등록하고 호스트가 확인한 뒤 플레이어를 회수한다. 실제 테이블에
 항목이 생기며 방이 만료되면 TTL 이 지운다(control_plane.md 6.5). 방 코드와 토큰은 출력하지 않는다.
@@ -12,20 +14,20 @@
 from __future__ import annotations
 
 import argparse
-import http.client
 import itertools
 import json
+import re
 import secrets
 import statistics
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from deploy import DeployError, PORT, TARGETS, check_host, smoke_tm  # noqa: E402
+from deploy import DeployError, PORT, TARGETS, check_host, post, smoke_tm  # noqa: E402
+
+_PIN = re.compile(r"sha256//[A-Za-z0-9+/]{43}=")  # control_plane.md 3.6 고정값. SHA-256 32바이트의 base64
 
 TIMES: dict[str, list[float]] = {}
 RETRIES: list[int] = []
@@ -43,20 +45,17 @@ def _name() -> str:
         return f"v{_RUN_TAG}{next(_NAMES)}"
 
 
+PIN = ""  # main 이 --pin 으로 정한다
+
+
 def call(host: str, op: str, body: dict) -> dict:
-    data = json.dumps(body).encode()
-    req = urllib.request.Request(f"http://{host}:{PORT}/v1/{op}", data=data, method="POST",
-                                 headers={"Content-Type": "application/json"})
+    """연산 하나. 왕복 시간에는 연결과 TLS 핸드셰이크가 든다. 클라이언트도 요청마다 연결을 연다(control_plane.md 3.3)."""
     t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            payload = resp.read()
-    except urllib.error.HTTPError as exc:
-        payload = exc.read()
+    resp = post(host, PORT, f"/v1/{op}", json.dumps(body).encode(), PIN, timeout=10)
     ms = (time.perf_counter() - t0) * 1000
     with _LOCK:
         TIMES.setdefault(op, []).append(ms)
-    return json.loads(payload)
+    return resp
 
 
 def must(resp: dict, what: str) -> dict:
@@ -215,14 +214,8 @@ def loopback_sources(n: int) -> list[str]:
 
 
 def report(host: str, body: bytes, source: str | None) -> dict:
-    """report 하나. source 가 있으면 그 주소에 bind 해 보낸다. 오류 응답도 본문을 읽는다."""
-    conn = http.client.HTTPConnection(host, TARGETS["tm"].port, timeout=10,
-                                      source_address=None if source is None else (source, 0))
-    try:
-        conn.request("POST", "/v1/report", body, {"Content-Type": "application/json"})
-        return json.loads(conn.getresponse().read())
-    finally:
-        conn.close()
+    """report 하나. source 가 있으면 그 주소에 bind 해 보낸다."""
+    return post(host, TARGETS["tm"].port, "/v1/report", body, PIN, timeout=10, source=source)
 
 
 def tm_load(host: str, seconds: int, rate: float, sources: int = 0) -> list[str]:
@@ -254,6 +247,8 @@ def tm_load(host: str, seconds: int, rate: float, sources: int = 0) -> list[str]
 
 def check_args(ns: argparse.Namespace) -> None:
     """--host 는 공인 주소다. --tm-sources 를 쓸 때만 인스턴스 안의 127.0.0.1 이다."""
+    if not _PIN.fullmatch(ns.pin):
+        raise DeployError("--pin 은 sha256//<base64 44자> 꼴이다")
     if ns.tm_sources:
         if ns.target != "tm" or not ns.tm_load:
             raise DeployError("--tm-sources 는 --target tm --tm-load 와 같이 쓴다")
@@ -270,6 +265,7 @@ def check_args(ns: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", required=True)
+    ap.add_argument("--pin", required=True, help="서버 공개키 고정값 sha256//<base64>. deploy.py 가 낸다")
     ap.add_argument("--players", type=int, default=4, choices=range(1, 10))  # 1 ~ MAX_PEERS - 1
     ap.add_argument("--concurrent", action="store_true")
     ap.add_argument("--client-retry", action="store_true", help="8.3 의 클라이언트 재시도를 흉내 낸다")
@@ -284,10 +280,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tm-sources", type=int, default=0, metavar="N",
                     help="--tm-load 를 루프백 출발지 N 개로 보낸다. 인스턴스 안에서 --host 127.0.0.1 로 쓴다")
     ns = ap.parse_args(argv)
+    global PIN
     try:
         check_args(ns)
+        PIN = ns.pin
         if ns.target == "tm":
-            print("tm smoke:", smoke_tm(ns.host))
+            print("tm smoke:", smoke_tm(ns.host, PIN))
             for line in tm_load(ns.host, ns.tm_load, ns.tm_rate, ns.tm_sources) if ns.tm_load else []:
                 print(line)
             print("VERDICT: pass")

@@ -16,7 +16,8 @@
 
 | 무엇 | 누가 | 메모 |
 |------|------|------|
-| 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `c9de2dc` 로 다시 지었다. 그 뒤 클라이언트 코드가 바뀌면 다시 짓는다. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실제 테이블 항목과 실측 항목이다. 실제 테이블 측정은 시험 항목을 쓰고 지우므로 소유자 승인 뒤 한다. `public_key` 로 10명 방의 폴링 한 번이 2 RCU 가 될 것으로 추정한다(`control_plane.md` 7.6). 넘으면 RCU 를 올릴지 소유자가 정한다. 스트레치 5 는 봉인 전후 비교라 봉인 전 기준값은 Phase 9 결과를 쓴다. `field-test/required-test.md` 에 스트레치 5 항목을 더한다 |
+| 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `c9de2dc` 로 다시 지었다. 그 뒤 클라이언트 코드가 바뀌면 다시 짓는다. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실제 테이블 항목과 실측 항목이다. 실제 테이블 측정은 시험 항목을 쓰고 지우므로 소유자 승인 뒤 한다. `public_key` 로 10명 방의 폴링 한 번이 2 RCU 가 될 것으로 추정한다(`control_plane.md` 7.6). 넘으면 RCU 를 올릴지 소유자가 정한다. 스트레치 5 는 봉인 전후 비교라 봉인 전 기준값은 Phase 9 결과를 쓴다. |
+| 실측 전 측정 도구 준비 | 에이전트 | `field-test/required-test.md` "측정 도구 준비" 다. 실제 테이블 측정(7번)의 서버 사본과 부하 도구를 TLS 와 `public_key` 에 맞춘다 |
 | `.prime/stretch-plan.md` 정리 | 소유자 | 4절 내용은 ADR 0051 과 살아 있는 문서로 옮겼다. git 이 무시하는 초안이라 지울지는 소유자가 정한다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.

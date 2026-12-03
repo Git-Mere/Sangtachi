@@ -1612,7 +1612,8 @@ The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the
 - Fuzz stage 2 raises `drop_bad_tag` and the counters after it together (Phase 5 verification)
 - `scripts/test.ps1 -Full`, and `-Slow` when closing this item. Includes the round trip at the boundary size 1436
 - Real table. Measure the reads again over the worst minute, while nine players wait for acceptance together and poll every 0.5 seconds. `public_key` made the items larger ([`control_plane.md`](control_plane.md) 7.6). It writes and deletes test items, so it needs owner approval
-- Field run. In the same environment batch as Phase 9, compare RTT, loss, and host CPU before and after sealing. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
+- Field run. In three Phase 9 environments (same LAN, home to home, home to hotspot), measure RTT and loss after sealing and compare them with [`experiments.md`](experiments.md) 6.2.
+  Measure host CPU again with the host cost rig of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) and compare it with the values from then. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
   the maximum size check of [`experiments.md`](experiments.md) chapter 2. Run this during the stretch field-run batch
 
 ---

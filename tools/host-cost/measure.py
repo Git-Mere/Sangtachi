@@ -1,7 +1,7 @@
 """인원 확대 측정 실행기 (ADR 0044). 기기 A 의 관리자 셸에서 돈다. 호스트가 가상 어댑터를 만든다.
 
     python tools/host-cost/measure.py --exe <측정용 sangtachi_client.exe> --java <java.exe> --mc <Minecraft 서버 폴더>
-        --server <A 의 LAN IPv4>:<포트> --g <ssh 대상> --g-dir <G 의 작업 폴더> --out <폴더> [--n 2 3 ...]
+        --server <A 의 LAN IPv4>:<포트> --server-pin <고정값> --g <ssh 대상> --g-dir <G 의 작업 폴더> --out <폴더> [--n 2 3 ...]
 
 미리 되어 있어야 하는 것. 측정용 제어 서버(cpserve.py)가 떠 있다. G 에서 `netns.sh up` 으로 네임스페이스가 N - 1 개
 이상 있다. A 에 192.168.88.0/24 를 G 로 보내는 경로가 있다. Minecraft 서버 폴더에 server.jar 와 eula.txt 가 있다.
@@ -108,7 +108,8 @@ def run_n(n, a, windows):
     mc, mc_out = start_minecraft(a.java, a.mc)
     try:
         host = subprocess.Popen([sys.executable, str(HERE / "runhost.py"), "--exe", a.exe, "--server", a.server,
-                                 "--out", str(d)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+                                 "--server-pin", a.server_pin, "--out", str(d)],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         try:
             try:
                 wait_for(lambda: (d / "room").exists(), 60, "no room")
@@ -117,6 +118,7 @@ def run_n(n, a, windows):
                          "host did not register")
                 log(f"N={n}: room {room}, players")
                 ssh(a.g, f"sudo rm -rf {gdir}; sudo {g_dir}/players.sh start {n - 1} {room} {shlex.quote(a.server)} "
+                         f"{shlex.quote(a.server_pin)} "
                          f"{g_dir}/build/client/sangtachi_client {gdir}")
                 wait_for(lambda: count(d / "host.log", r"to=CONNECTED") >= n - 1, 120, "players did not connect")
                 log(f"N={n}: bots")
@@ -157,6 +159,7 @@ def main(argv=None):
     ap.add_argument("--java", required=True)
     ap.add_argument("--mc", required=True, type=Path)
     ap.add_argument("--server", required=True)
+    ap.add_argument("--server-pin", required=True, help="cpserve.py 의 시험 인증서면 control-server/tests/tls/pin.txt 의 값")
     ap.add_argument("--g", required=True)
     ap.add_argument("--g-dir", required=True)
     ap.add_argument("--bot-dir", required=True)

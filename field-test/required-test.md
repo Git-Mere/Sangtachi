@@ -29,17 +29,10 @@
 | 1 | 수락부터 Minecraft 까지 | Linux 콘솔 호스트(`mere-galaxy`)와 Windows GUI 플레이어로 방을 만들고, 호스트가 `approve <이름>` 으로 수락해 Minecraft 접속까지 간다. 이 한 번이 스트레치 1 과 4 의 그 항목을 같이 채운다. 봉인한 터널(스트레치 5)도 이 세션이 지난다 | 스트레치 1, 4 검증 |
 | 2 | 그 구간의 DynamoDB 사용량 | 1번 구간의 CloudWatch 테이블 지표에서 읽기, 쓰기, 스로틀을 본다. 방법은 [`tools/cp-deploy/README.md`](../tools/cp-deploy/README.md) `verify.py` 절의 명령이다 | 스트레치 1 검증 |
 | 3 | TLS 뒤의 요청당 시간 | 1번 구간의 서버 `http.request` 로그의 `ms` 를 TLS 전 값과 견준다. TLS 전 값은 TLS 배포(2026-12-03 00:31 UTC) 전 인스턴스 journal 의 같은 줄이고 git 이 무시하는 `tools/tm-analysis/local/cp-http-request-pre-tls.log` 에 뽑아 두었다(2026-11-01 부터 29,108줄). 스캐너가 보낸 잘못된 요청도 섞여 있으므로 `op` 가 연산 이름인 줄만 견준다 | 스트레치 4 검증 |
-| 4 | 봉인 전후 비교 | Phase 9 와 같은 환경 묶음에서 RTT, 손실, 호스트 CPU 를 잰다. 봉인 전 값은 Phase 9 결과(`experiments.md`)다 | 스트레치 5 검증 |
+| 4 | 봉인 뒤 RTT, 손실, 호스트 CPU | RTT 와 손실은 Phase 9 의 세 환경(동일 LAN, 가정망 대 가정망, 가정망 대 핫스팟)을 10회씩 돌려 [`experiments.md`](../docs/kor/experiments.md) 6.2 와 견준다. 실행기는 git 이 무시하는 `.prime/s5/field_run.py`(Phase 9 실행기에 호스트 `approve` 를 더한 것)이고 호스트가 `mere-galaxy` 인 환경에 쓴다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락한다. 수락 대기가 들어가므로 수립 시간은 견주지 않는다. 호스트 CPU 는 스트레치 2 의 호스트 비용 측정 장치([ADR 0044](../docs/kor/decisions/0044-인원-확대의-호스트-비용-측정과-판정-기준.md))로 N = 2, 4, 6, 8 을 다시 재 스트레치 2 때의 값과 견준다. 소유자가 관리자 셸에서 `.prime/s5/hostcost.cmd` 를 돌린다(그 전에 일반 셸에서 `cpserve.py`) | 스트레치 5 검증 |
 | 5 | MTU 최대 크기 | 태그로 어댑터 여유가 36바이트로 줄었다. [`experiments.md`](../docs/kor/experiments.md) 2장과 같게 `ping -f -l 1372` 와 콘솔 `send 1 1436` 을 보내고 캡처에 IP 조각이 없는지 본다 | 스트레치 5 검증 |
-| 6 | 홀펀칭 인원 | 진짜 기기를 몇 대 붙일 수 있는지 그날 정해, 그 인원의 플레이어가 서로 다른 기기에서 호스트에 붙는지 본다. 주장하는 인원은 이 수까지다 | 스트레치 2 검증 |
-| 7 | 10명 방의 읽기 용량 | 플레이어 아홉이 함께 수락을 기다리며 0.5초마다 60초 폴링하는 최악을 실제 테이블에서 돌리고, 그 구간의 CloudWatch 1분 합으로 읽기와 스로틀을 본다. 부하 스크립트는 2026-12-01 측정 때 쓴 git 이 무시하는 `.prime/s2/ec2b/poll1.py`(`worst` 모드)이고, 방 하나의 `Query` RCU 는 `tools/host-cost/realtable.py` 가 잰다. 둘 다 인스턴스 루프백에 띄운 측정용 서버 사본에 붙는다(`realtable.py` 머리). **그대로는 돌지 않는다.** 아래 "측정 도구 준비" 를 먼저 한다. 시험 항목을 쓰고 지우므로 소유자 승인 뒤. `public_key` 로 폴링 한 번이 2 RCU 가 될 것으로 추정한다([`control_plane.md`](../docs/kor/control_plane.md) 7.6). 20 을 넘으면 RCU 를 올릴지 소유자가 정한다 | 스트레치 5 검증 |
-| 8 | Windows GUI 끼리의 수락 흐름 | Windows GUI 호스트와 Windows GUI 플레이어로 참가 요청 줄, 남은 초, `Accept`, 수락 뒤 `CONNECTED` 와 명부를 사람이 본다. Windows 기기가 둘 있어야 한다. 2026-12-02 에는 Linux 콘솔 호스트와 GUI 플레이어, GUI 호스트와 Linux 콘솔 플레이어만 봤다 | 스트레치 3 검증 |
-
-**측정 도구 준비 (7번 앞, 에이전트).** 2026-12-01 의 측정 도구는 스트레치 4, 5 전의 서버에 맞춰져 있다.
-
-- 측정용 서버 사본을 지금 릴리스(`c9de2dc`)로 다시 만든다. 옛 사본(`.prime/s2/ec2b/controlplane`)은 `public_key` 를 저장하지 않아 항목이 커지지 않는다
-- 지금 서버는 TLS 만 받는다. `realtable.py` 의 `call` 은 평문 HTTP 라 `poll1.py` 와 함께 TLS 로 바꾼다. 사본은 인스턴스의 서버 키로 띄운다
-- `poll1.py` 는 `public_key` 를 싣도록 고쳐 두었다. 바뀐 도구로 `poll1.py worst 2 9 0.5` 를 돌리기 전에, 사본이 등록한 피어의 `PEER#` 에 `public_key` 가 저장됐는지 `realtable.py` 의 `Query` 결과로 본다
+| 6 | 홀펀칭 인원 | 플레이어 한 명으로 한다. 1번의 Linux 호스트와 Windows 플레이어가 그 한 명이다. 주장하는 인원은 호스트와 플레이어 한 명이다. 더 필요해지면 소유자가 기기를 더 구한다 | 스트레치 2 검증 |
+| 7 | Windows GUI 끼리의 수락 흐름 | Windows GUI 호스트와 Windows GUI 플레이어로 참가 요청 줄, 남은 초, `Accept`, 수락 뒤 `CONNECTED` 와 명부를 사람이 본다. Windows 기기가 둘 있어야 하고 소유자가 두 번째 기기를 구한다. 2026-12-02 에는 Linux 콘솔 호스트와 GUI 플레이어, GUI 호스트와 Linux 콘솔 플레이어만 봤다 | 스트레치 3 검증 |
 
 **준비.** 실측 전에 `mere-galaxy` 의 Wi-Fi 절전을 끈다(`docs/kor/plan.md` 시험 기기 절). GUI 배포물은 그날 위 키트대로 만든다.
 

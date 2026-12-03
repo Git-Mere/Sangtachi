@@ -1,6 +1,6 @@
 """측정 호스트 실행기 (ADR 0044). 기기 A 에서 상타치 콘솔 호스트를 띄우고 붙어 있는다.
 
-    python tools/host-cost/runhost.py --exe <sangtachi_client.exe> --server <IPv4:포트> --out <폴더> [--no-adapter]
+    python tools/host-cost/runhost.py --exe <sangtachi_client.exe> --server <IPv4:포트> --server-pin <고정값> --out <폴더> [--no-adapter]
 
 - 호스트 표준 오류의 줄마다 앞에 epoch 초를 붙여 `<폴더>/host.log` 에 쓴다 (hostcost.py 의 입력)
 - 방 코드를 `<폴더>/room` 에 쓴다
@@ -28,12 +28,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--exe", required=True)
     ap.add_argument("--server", required=True)
+    ap.add_argument("--server-pin", required=True)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--name", default="hc_host")
     ap.add_argument("--no-adapter", action="store_true")
     a = ap.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
-    args = [a.exe, "host", "--server", a.server, "--name", a.name]
+    args = [a.exe, "host", "--server", a.server, "--server-pin", a.server_pin, "--name", a.name]
     if a.no_adapter:
         args.append("--no-adapter")
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

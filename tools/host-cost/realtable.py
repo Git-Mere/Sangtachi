@@ -1,8 +1,10 @@
 """실제 테이블 측정 (ADR 0044). EC2 인스턴스 안에서 돈다. 표준 라이브러리와 boto3 만 쓴다.
 
-    python3 realtable.py --port 18000 --table <제어 평면 테이블> --region <리전> --players 15 [--rounds 10]
+    python3 realtable.py --port 18000 --pin sha256//... --table <제어 평면 테이블> --region <리전> --players 15 [--rounds 10]
 
-`--port` 는 같은 인스턴스의 루프백에 띄운 측정용 제어 서버(`MAX_PEERS` 만 바꾼 사본)다. 배포한 서버가 아니다.
+`--port` 는 같은 인스턴스의 루프백에 띄운 측정용 제어 서버(배포 릴리스를 복사해 `BIND_HOST` 를 바꾼 사본)다. 배포한 서버가 아니다.
+사본은 인스턴스의 서버 키로 띄우므로 `--pin` 은 배포한 서버의 고정값과 같다. TLS 와 고정값 확인은 `tools/cp-deploy/deploy.py` 의
+`post` 를 쓰므로 그 파일을 같은 폴더에 둔다.
 
 1. 동시 참가. 방마다 플레이어 `--players` 명이 동시에(`--spread-s` 를 주면 그 시간 안의 무작위 시각에) `join_room` 한다. 일시 오류(internal, unavailable)면 같은
    `client_nonce` 로 1초 간격, 첫 시도를 포함해 총 3회다 (control_plane.md 8.3). 라운드마다 모두 들어왔는지 센다
@@ -21,11 +23,12 @@ import secrets
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
+
+from deploy import post
 
 ATTEMPTS = 3
 TRANSIENT = ("internal", "unavailable", "transport")
+PIN = ""  # main 이 --pin 으로 정한다. 이 모듈의 call 을 가져다 쓰는 스크립트는 직접 정한다
 
 
 def retry_wait():
@@ -34,16 +37,10 @@ def retry_wait():
 
 
 def call(port, op, body):
-    """응답 본문. 전송 오류는 클라이언트처럼 일시 오류 `transport` 로 돌려준다 (8.3)."""
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/{op}", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json"})
+    """응답 본문. 전송 오류는 클라이언트처럼 일시 오류 `transport` 로 돌려준다 (8.3). 고정값이 다르면 멈춘다."""
     try:
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as exc:
-            return json.loads(exc.read())
-    except (OSError, http.client.HTTPException):  # 오류 응답의 본문을 읽다 끊긴 것도 여기다
+        return post("127.0.0.1", port, f"/v1/{op}", json.dumps(body).encode(), PIN, timeout=10)
+    except (OSError, http.client.HTTPException):  # ssl.SSLError 도 OSError 다. 오류 응답의 본문을 읽다 끊긴 것도 여기다
         return {"ok": False, "error": "transport"}
 
 
@@ -125,6 +122,7 @@ def release(port, auth, joined):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--pin", required=True, help="서버 공개키 고정값 sha256//<base64>")
     ap.add_argument("--table", required=True)
     ap.add_argument("--region", required=True)
     ap.add_argument("--players", type=int, required=True)
@@ -136,6 +134,8 @@ def main(argv=None):
     ap.add_argument("--pause-s", type=float, default=60.0,
                     help="pause between rounds. A 15-player round used about 580 WCU; the table refills 20 per second")
     a = ap.parse_args(argv)
+    global PIN
+    PIN = a.pin
     import boto3
     ddb = boto3.client("dynamodb", region_name=a.region)
     tag = "rt" + secrets.token_hex(2)
@@ -163,17 +163,18 @@ def main(argv=None):
         kw = {"TableName": a.table, "KeyConditionExpression": "pk = :pk",
               "ExpressionAttributeValues": {":pk": {"S": room}}, "ConsistentRead": True,
               "ReturnConsumedCapacity": "TOTAL"}
-        items, units, pages, size = 0, 0.0, 0, 0
+        items, units, pages, size, keys = 0, 0.0, 0, 0, 0
         while True:
             resp = ddb.query(**kw)
             pages += 1
             items += resp["Count"]
             units += resp["ConsumedCapacity"]["CapacityUnits"]
             size += len(json.dumps(resp["Items"]))
+            keys += sum("public_key" in it for it in resp["Items"])
             if "LastEvaluatedKey" not in resp:
                 break
             kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
-        print(f"query candidates={candidates} items={items} pages={pages} rcu={units} json_bytes={size}", flush=True)
+        print(f"query candidates={candidates} items={items} pages={pages} rcu={units} json_bytes={size} with_public_key={keys}", flush=True)
         release(a.port, auth, joined)
         time.sleep(a.pause_s)
     print(f"end_utc={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", flush=True)

@@ -18,9 +18,7 @@
 
 | # | 무엇 | 누가 | 메모 |
 |---|------|------|------|
-| 1 | 호스트 CPU 측정 (봉인 뒤) | 소유자 | 이 PC 의 관리자 권한이 필요하다. 일반 셸에서 `control-server\.venv\Scripts\python tools\host-cost\cpserve.py --src control-server --port 47000` 을 띄우고 관리자 셸에서 `.prime\s5\hostcost.cmd` 를 돌린다(라우트 `192.168.88.0/24 → mere-galaxy` 를 넣었다 뺀다, N = 2, 4, 6, 8). 기준값은 스트레치 2 의 호스트 비용 측정이다. 결과 판정과 기록은 에이전트 |
-| 2 | 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `3f17618` 로 다시 지었다. Windows GUI 배포물(`gui-dist`)은 그날 같은 커밋으로 다시 만든다. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실측 항목이다. 봉인 전 기준값은 RTT 와 손실이 Phase 9 결과다. Phase 9 실행기는 호스트 `approve` 를 더한 `.prime/s5/field_run.py` 다(동일 LAN 1회 확인). 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락하고 그 기기용 키트를 만든다. GUI 끼리 수락 흐름은 소유자가 두 번째 Windows 기기를 구한다 |
-| 3 | `.prime/stretch-plan.md` 정리 | 소유자 | 4절 내용은 ADR 0051 과 살아 있는 문서로 옮겼다. git 이 무시하는 초안이라 지울지는 소유자가 정한다 |
+| 1 | 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `3f17618` 로 다시 지었다. Windows GUI 배포물(`gui-dist`)은 그날 같은 커밋으로 다시 만든다. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실측 항목이다. 봉인 전 기준값은 RTT 와 손실이 Phase 9 결과다. Phase 9 실행기는 호스트 `approve` 를 더한 `.prime/s5/field_run.py` 다(동일 LAN 1회 확인). 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락하고 그 기기용 키트를 만든다. GUI 끼리 수락 흐름은 소유자가 두 번째 Windows 기기를 구한다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.
 

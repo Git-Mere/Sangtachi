@@ -510,14 +510,14 @@ pwsh -File scripts/package-gui.ps1 -Server <이름 또는 IPv4> -ServerPin sha25
 
 `-ServerPin` 은 [`control_plane.md`](control_plane.md) 3.6 TLS 의 고정값이다. GUI 는 인자를 받지 않아 빌드에 넣는다. `-QtDir` 는 MSVC 64비트 키트의 루트다(`bin\windeployqt.exe` 가 있는 곳의 부모). `-Telemetry` 를 주지 않으면 텔레메트리 서비스 주소의 기본값이 없는 빌드다([`architecture.md`](architecture.md) 3.5 기동 입력).
 
-**배포물.** 이 기기에서 만든 것이다. 16개 파일, 30,155,983바이트다.
+**배포물.** 이 기기에서 만든 것이다. 16개 파일, 35,296,261바이트다.
 
 | 묶음 | 파일 | 바이트 |
 |------|------|------:|
-| 우리 파일 | `sangtachi_gui.exe`, `wintun.dll`, `Test-SubnetOverlap.ps1`, `Initialize-FirewallRules.ps1` | 1,008,561 |
+| 우리 파일 | `sangtachi_gui.exe`, `wintun.dll`, `Test-SubnetOverlap.ps1`, `Initialize-FirewallRules.ps1` | 6,137,777 |
 | Qt | `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `platforms\qwindows.dll`, `styles\qmodernwindowsstyle.dll` | 27,919,384 |
 | VC++ 런타임 | `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | 1,182,880 |
-| 고지 | `LICENSE-Qt.txt`, `NOTICE.txt` | 45,158 |
+| 고지 | `LICENSE-Qt.txt`, `NOTICE.txt` | 56,220 |
 
 **통과 조건.** 배포물만으로 GUI 가 뜬다. 사용자에게 Qt, VC++ 런타임, 개발 환경 설치를 요구하지 않는다. 배포물의
 `sangtachi_gui.exe` 로 창을 띄운 채 그 프로세스가 불러온 모듈을 보고 판정한다. 배포물 폴더 밖에서 온 모듈이 모두 Windows

@@ -556,14 +556,14 @@ pwsh -File scripts/package-gui.ps1 -Server <name or IPv4> -ServerPin sha256//<ba
 
 `-ServerPin` is the pin from [`control_plane.md`](control_plane.md) 3.6 TLS. The GUI takes no arguments, so it is built in. `-QtDir` is the root of the MSVC 64-bit kit (the parent of the folder that holds `bin\windeployqt.exe`). Without `-Telemetry` the build has no default telemetry service address ([`architecture.md`](architecture.md) 3.5 Startup Inputs).
 
-**The distribution.** This is the one built on this machine. 16 files, 30,155,983 bytes.
+**The distribution.** This is the one built on this machine. 16 files, 35,296,261 bytes.
 
 | Group | Files | Bytes |
 |------|------|------:|
-| Our files | `sangtachi_gui.exe`, `wintun.dll`, `Test-SubnetOverlap.ps1`, `Initialize-FirewallRules.ps1` | 1,008,561 |
+| Our files | `sangtachi_gui.exe`, `wintun.dll`, `Test-SubnetOverlap.ps1`, `Initialize-FirewallRules.ps1` | 6,137,777 |
 | Qt | `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `platforms\qwindows.dll`, `styles\qmodernwindowsstyle.dll` | 27,919,384 |
 | VC++ runtime | `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | 1,182,880 |
-| Notices | `LICENSE-Qt.txt`, `NOTICE.txt` | 45,158 |
+| Notices | `LICENSE-Qt.txt`, `NOTICE.txt` | 56,220 |
 
 **Pass criterion.** The GUI comes up from the distribution alone. The user is not asked to install Qt, the VC++ runtime, or a development environment. With the
 window open from the distribution's `sangtachi_gui.exe`, decide from the modules that process loaded. It passes when every module loaded from outside the

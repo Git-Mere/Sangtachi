@@ -245,8 +245,8 @@ function Get-DataLinesSince($c, [int]$mark, [string]$event, [string]$key, [strin
 }
 
 function Scenario-Sizes {
-    # roadmap.md Phase 5 경계 크기 표의 프로세스 판. 20 은 편도다(방향 표시가 없어 에코하지 않는다). 576 과 1452 는
-    # 왕복이다. 일치는 Phase 4 와 같은 비교 지점(data.tx, data.rx 의 len 과 sha256)으로 본다. 19 와 1453 은 send 가
+    # roadmap.md Phase 5 경계 크기 표의 프로세스 판. 20 은 편도다(방향 표시가 없어 에코하지 않는다). 576 과 1436 은
+    # 왕복이다. 일치는 Phase 4 와 같은 비교 지점(data.tx, data.rx 의 len 과 sha256)으로 본다. 19 와 1437 은 send 가
     # 만들 수 없는 크기라 단위 시험(tests/tunnel/tunnel_test.cpp "the Phase 5 boundary sizes")이 본다.
     if ($null -eq $script:testExe) {
         NotRun 'sizes: the Phase 5 boundary sizes' 'no test build (-SkipTestBuild)'
@@ -256,7 +256,7 @@ function Scenario-Sizes {
     $h = $r.host; $p = $r.players[0]
     $hostVip = [regex]::Match((Read-Log $p.err), 'control\.peers peer_id=\d+ virtual_ip=(\S+)').Groups[1].Value
     $playerVip = [regex]::Match((Read-Log $h.err), 'control\.peers peer_id=\d+ virtual_ip=(\S+)').Groups[1].Value
-    foreach ($size in @(20, 576, 1452)) {
+    foreach ($size in @(20, 576, 1436)) {
         $pm = Get-Mark $p.err
         $hm = Get-Mark $h.err
         Send-Line $p "send 1 $size"

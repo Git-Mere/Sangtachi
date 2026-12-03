@@ -26,6 +26,7 @@ Maps each ID in [`spec.md`](spec.md) to the phase that satisfies it. No ID may b
 | 8 | FR-12, FR-15, NFR-5, T-4, T-5, T-7 |
 | 9 | FR-14, NFR-7, NFR-10, T-6, A-1 to A-3 |
 | Stretch 1 | FR-17 |
+| Stretch 5 | FR-18 |
 | All phases | NFR-1, NFR-8, C-1, C-4, C-5 |
 
 **NFR-4 (own implementation) is not judged by a behavior test.** Whether we wrote the STUN,
@@ -591,7 +592,7 @@ Contracts of the tools the verification procedures use. These are equipment, not
   The contract of `send <n> [size] [to]`.
 
   - `n` is an integer from 1 to 1000 inclusive
-  - `size` defaults to the 100 bytes below; if given, it is an integer from 20 to `MAX_INNER` (1452)
+  - `size` defaults to the 100 bytes below; if given, it is an integer from 20 to `MAX_INNER` (1436)
     inclusive and builds a packet of that size (the Phase 5 boundary table uses it)
   - Out of range or not an integer sends nothing and leaves one `WARN` line
   - If the chosen session is not `CONNECTED`, nothing is sent and one `WARN` line is left. The
@@ -618,7 +619,7 @@ Contracts of the tools the verification procedures use. These are equipment, not
 | `6..8` | 2 | flags + fragment offset = 0 |
 | `8` | 1 | TTL = 64 |
 | `9` | 1 | protocol = 17 (UDP) |
-| `10..12` | 2 | IPv4 header checksum. Computed and filled in. `protocol.md` 8.4 check 12 inspects it |
+| `10..12` | 2 | IPv4 header checksum. Computed and filled in. `protocol.md` 8.4 check 13 inspects it |
 | `12..16` | 4 | source = own virtual IP |
 | `16..20` | 4 | destination = peer's virtual IP |
 | `20..22` | 2 | UDP source port = 25565 |
@@ -700,9 +701,9 @@ process table line. Do not pick by name alone.
     the rule. Expecting a drop in that interval fails an implementation built to the rule
 
   > **Why.** The restarted peer's new `HELLO` may be blocked as measured in `protocol.md` 10.4
-  > Endpoint Learning and v1 does not guarantee that recovery, so on the wire the renegotiation never
+  > Endpoint Learning and the protocol does not guarantee that recovery, so on the wire the renegotiation never
   > happens and a correct implementation fails. It is discarded because step 1 of renegotiation puts
-  > the previous epoch in the retired list, and 8.1 common check 8 (retired list) runs before the
+  > the previous epoch in the retired list, and 8.1 common check 9 (retired list) runs before the
   > epoch comparison of 8.2 Epoch and Source Checks and 9.3 Epoch Rules.
 
 **Receive hygiene and caps.**
@@ -976,7 +977,7 @@ process table line. Do not pick by name alone.
   > **Why.** ICMP toward a peer behind NAT is often blocked or answered by the peer's router, so it
   > does not measure the same path. Without the `0x5A` rule, when both sides enable the option the
   > reply is echoed again and packets bounce between the two peers forever. If the checksum is left as
-  > is, the returned packet is caught by `protocol.md` 8.4 check 12 as `drop_inner_checksum` and this
+  > is, the returned packet is caught by `protocol.md` 8.4 check 13 as `drop_inner_checksum` and this
   > test cannot run. A feature that sends received `DATA` back is a reflection path by itself and must
   > not remain in the demo build. Since `protocol.md` 5 has no echo type and the chapter 7
   > classification discards datagrams outside the protocol, assuming a separate echo packet means an
@@ -1017,7 +1018,7 @@ verification criteria split across two Phases.
 
 | Item | Implementation | What this Phase does |
 |------|------|----------------------|
-| 8.1 common checks 1-8 and per-reason drop counters | Phase 4 | Inject a bad magic, unsupported version, length mismatch, and truncated packets and check that the counter for the right reason increments |
+| 8.1 common checks 1-9 and per-reason drop counters | Phase 4. The check 8 tag check is Stretch 5 | Inject a bad magic, unsupported version, length mismatch, and truncated packets and check that the counter for the right reason increments |
 | 8.4 / 8.5 size limits and `payload_length` validation | Phase 4 | Test the 20-byte and `MAX_INNER` boundaries, and just outside each boundary |
 | 9.4 full session state machine | Phase 4 | Check that state stays as specified through long-duration intervals and failure transitions |
 
@@ -1036,8 +1037,8 @@ loss, reordering, and corruption. In Phase 7 the IP packets actually captured by
 | 19 | `drop_type_length` on receive. The `DATA` minimum is 20 |
 | 20 | **One-way arrival and comparison.** Not a round trip. See the note below |
 | 576 | Round trip succeeds. Midpoint |
-| 1452 | Round trip succeeds. `MAX_INNER` boundary |
-| 1453 | `tx_drop_oversize` on send. **The receive side is not tested with this table.** The datagram is 20+1453 = 1473 bytes, so the `n > MAX_DATAGRAM` length comparison discards it as `drop_oversize_datagram` and it never reaches the validation pipeline ([`concurrency.md`](concurrency.md) chapter 3. The `WSAEMSGSIZE` path starts at 1474 bytes) |
+| 1436 | Round trip succeeds. `MAX_INNER` boundary |
+| 1437 | `tx_drop_oversize` on send. **The receive side is not tested with this table.** The datagram is 20+1437+16 = 1473 bytes, so the `n > MAX_DATAGRAM` length comparison discards it as `drop_oversize_datagram` and it never reaches the validation pipeline ([`concurrency.md`](concurrency.md) chapter 3. The `WSAEMSGSIZE` path starts at 1474 bytes) |
 
   The match verdict for round-trip success cases uses the same comparison point as Phase 4 (the
   payload hook).
@@ -1049,7 +1050,7 @@ loss, reordering, and corruption. In Phase 7 the IP packets actually captured by
   - 20 bytes is an IPv4 header only, so neither the UDP header nor the direction marker (offset 40)
     fits. The echo responder cannot read the direction marker, so not sending it back is the rule, and
     therefore this size is sent one way and the bytes are compared at the receiver's hook
-  - 576 and 1452 keep the 100-byte layout and only grow the fill bytes after offset 41
+  - 576 and 1436 keep the 100-byte layout and only grow the fill bytes after offset 41
   - `total_length`, UDP `length`, and the IPv4 checksum are recomputed for the size
 - Packets with a bad magic, unsupported version, or `payload_length` mismatch are all discarded and the counter for that reason increments
 - Fuzz test. **Split it into two stages**
@@ -1059,6 +1060,8 @@ loss, reordering, and corruption. In Phase 7 the IP packets actually captured by
     peer `peer_id`, and the pinned epoch, fill the rest at random, and feed 100,000 such packets into
     the Phase 4 receive injection entry point. Put `type` and `payload_length` in the mutation set too
     so length mismatches and boundaries are exercised
+    - Most are sealed with the peer's pair key so they pass the 8.1 check 8 tag check. Some leave the tag bytes random so they are
+      caught at check 8 as `drop_bad_tag` (`protocol.md` 4.6)
     - Whether it got there is read from the counters. If only `drop_magic` increments and no counter
       after it moves at all, that test did not walk the pipeline
   - Both stages log the seed, count, and length range so they are reproducible
@@ -1085,10 +1088,9 @@ loss, reordering, and corruption. In Phase 7 the IP packets actually captured by
     counted in `accepted`. `lost` does not wrap negative. A mutation that starts `position` at 0 is caught here
 - For a session with a renegotiation in between, `session.loss` is the sum of both accounting segments
   (`protocol.md` 4.5). Run it through the receive injection entry point
-- The loss rate does not jump when `sequence` wraps past the 32-bit boundary. **Run it through the
-  receive injection entry point**
-  - Inject a packet sequence starting at `sequence = 0xFFFFFFF0` and check that `position` continues
-    without wrapping (`protocol.md` 4.5)
+- `sequence` reaching the end of 32 bits is not treated as a wrap. **Run it through the receive injection entry point**
+  - A small number after `0xFFFFFFFF` was received is old. When `highest` is `0x80000001`, `0` does not push the window forward
+    (`protocol.md` 4.4, 4.5)
 
   > **Why.** Counting from 0 as the rule says would need 2^32 packets to reach the boundary, so it
   > cannot be run on the wire.
@@ -1480,7 +1482,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | Item | Note |
 |------|------|
 | Relay fallback | For peers that cannot connect directly. Rescues environments classified as unsupported in Phase 4 |
-| Encryption and peer authentication | No in-house cryptographic algorithms |
+| Encryption and peer authentication | No in-house cryptographic algorithms. "Stretch 5" below ([ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md)) |
 | Control plane TLS and caller authentication | The limits v1 accepts are in [`control_plane.md`](control_plane.md) 1.2 Trust Assumptions |
 | Windows installer | |
 | Automatic reconnection | |
@@ -1498,7 +1500,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | 2 | Virtual network with 6 or more parties | Nothing. ADR 0044 decided the measurement and criteria. After measuring, ADR 0047 set `MAX_PEERS` to 10 |
 | 3 | GUI polish | None. [ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the boundary |
 | 4 | Control-plane TLS | None. [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md) decided it. The telemetry path is included too |
-| 5 | Encryption and peer authentication | The design. A new ADR decides it. If time runs short, go only as far as the design ADR |
+| 5 | Encryption and peer authentication | None. [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md) decided it |
 
 Items 4 and 5 use one crypto library, OpenSSL. [`spec.md`](spec.md) NFR-5 and [`architecture.md`](architecture.md) chapter 11 External dependencies own the approval and the provided scope.
 
@@ -1583,6 +1585,34 @@ The decision is [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-tel
 - Against the deployed server, `curl --pinnedpubkey` gets a response when the pin matches and none when it does not. A plaintext request gets no response
 - Field run. Use the server's `http.request` `ms` to measure how much the time per request grew compared to before TLS. If this value differs much from the estimate in ADR 0050, revisit `MAX_INFLIGHT`
 - Once from acceptance to a Minecraft connection with a Linux console host and a Windows GUI player. Run this during the stretch field-run batch
+
+### Stretch 5: Encryption and Peer Authentication
+
+The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md). The rules are owned by [`protocol.md`](protocol.md) chapter 2 Security Model, 4.6 Keys and Sealing, 8.1 Common Checks, chapter 12, and
+[`control_plane.md`](control_plane.md) 4.4, 4.5, and 6.3.
+
+**Work.**
+
+- Client: `tunnel/crypto` (OpenSSL X25519, HKDF-SHA256, ChaCha20-Poly1305). A key pair per join, `public_key` of `register_candidate`,
+  pair keys from `public_key` of the ready element, sealing in the session's send path, 8.1 check 8 in the tunnel's receive path. `TUNNEL_VERSION` `0x02`, `MAX_INNER` 1436,
+  `sequence` does not wrap. Tests and mutation cases
+- Server: format check and storage of `public_key` in `register_candidate`, `public_key` in the ready element. Tests and mutation cases
+- Test harness: the fake peer of the control server harness sends and receives sealed packets. The three algorithms are implemented with the Python standard library and checked
+  with RFC test vectors (ADR 0051 decision 13)
+- Server deployment. After the repository owner approves. Rebuild the builds on the field-test machines
+
+**Verification.**
+
+- Client unit tests. RFC 7748, RFC 5869, and RFC 8439 test vectors. No session is made with a low-order point or an equal public key. Flipping any bit in the parts that pass
+  checks 1-7 of 8.1 (the header's `session_epoch` and `sequence`, the ciphertext, the tag) gives `drop_bad_tag` and changes no other counter or state. The tag check comes before the retired list. Nothing is sent after
+  `0xFFFFFFFF`. A new key pair per join, and no private key in the logs. Mutations of the tag check, the check order, the equal-public-key rejection, and the number exhaustion branches die
+- Server unit tests. A `public_key` format violation is `bad_request`. Only ready elements carry `public_key`. Registering again changes it. Mutations of each new decision
+  branch die
+- Interoperability. The harness's Python implementation and the client produce the same bytes on the same test vectors
+- Fuzz stage 2 raises `drop_bad_tag` and the counters after it together (Phase 5 verification)
+- `scripts/test.ps1 -Full`, and `-Slow` when closing this item. Includes the round trip at the boundary size 1436
+- Field run. In the same environment batch as Phase 9, compare RTT, loss, and host CPU before and after sealing. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
+  the maximum size check of [`experiments.md`](experiments.md) chapter 2. Run this during the stretch field-run batch
 
 ---
 

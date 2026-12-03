@@ -55,7 +55,7 @@ std::vector<std::byte> pattern(std::size_t size) {
 TEST_CASE("protocol: the datagram limit is the header plus the inner limit", "[protocol]") {
     // protocol.md 3장이 MAX_DATAGRAM 을 합으로 정의한다. 옮겨 적다 틀리면 여기서 걸린다.
     REQUIRE(sangtachi::protocol::kMaxDatagram ==
-            sangtachi::protocol::kHeaderSize + sangtachi::protocol::kMaxInner);
+            sangtachi::protocol::kHeaderSize + sangtachi::protocol::kMaxInner + sangtachi::protocol::kTagSize);
     REQUIRE(sangtachi::protocol::kMaxDatagram == 1472);
     REQUIRE(kRecvBufferSize == 1473);
 }

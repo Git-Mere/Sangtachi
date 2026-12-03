@@ -27,6 +27,7 @@ std::string_view to_token(Counter counter) noexcept {
         case Counter::DropBadNonce: return "drop_bad_nonce";
         case Counter::DropBadReason: return "drop_bad_reason";
         case Counter::DropBadSource: return "drop_bad_source";
+        case Counter::DropBadTag: return "drop_bad_tag";
         case Counter::DropDataEarly: return "drop_data_early";
         case Counter::DropDuplicate: return "drop_duplicate";
         case Counter::DropInjectError: return "drop_inject_error";
@@ -81,6 +82,7 @@ std::string_view to_token(Counter counter) noexcept {
         case Counter::TxDropNotIpv4: return "tx_drop_not_ipv4";
         case Counter::TxDropNotUnicast: return "tx_drop_not_unicast";
         case Counter::TxDropOversize: return "tx_drop_oversize";
+        case Counter::TxDropSeqExhausted: return "tx_drop_seq_exhausted";
         case Counter::TxDropShort: return "tx_drop_short";
         case Counter::TxErrAck: return "tx_err_ack";
         case Counter::TxErrSend: return "tx_err_send";

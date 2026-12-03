@@ -32,6 +32,28 @@ constexpr std::uint32_t kUint32Max = 0xFFFFFFFFu;
 // 4.6 departed·confirm·reject 와 응답의 peers·released·confirmed 의 상한. MAX_PEERS - 1.
 constexpr std::size_t kMaxOthers = protocol::kMaxPeers - 1;
 
+// 소문자 16진수 64자를 32바이트로. 형이 틀리면 비어 있다 (4.4 `public_key`).
+std::optional<tunnel::PublicKey> parse_public_key(std::string_view text) noexcept {
+    tunnel::PublicKey out{};
+    if (text.size() != out.size() * 2) {
+        return std::nullopt;
+    }
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const int hi = nibble(text[2 * i]);
+        const int lo = nibble(text[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return std::nullopt;
+        }
+        out[i] = static_cast<std::byte>(hi * 16 + lo);
+    }
+    return out;
+}
+
 bool is_lower_hex32(std::string_view text) noexcept {
     if (text.size() != kHex32) {
         return false;
@@ -98,6 +120,18 @@ std::uint64_t random_retry_ms() {
         return kRetryIntervalMs;
     }
     return retry_ms_from(static_cast<std::uint16_t>((static_cast<unsigned>(bytes[0]) << 8) | static_cast<unsigned>(bytes[1])));
+}
+
+std::string format_public_key(const tunnel::PublicKey& key) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(key.size() * 2);
+    for (const std::byte b : key) {
+        const auto v = static_cast<unsigned>(b);
+        out.push_back(kHex[v >> 4]);
+        out.push_back(kHex[v & 0x0Fu]);
+    }
+    return out;
 }
 
 std::string_view to_token(CandidateKind kind) noexcept {
@@ -172,7 +206,8 @@ std::optional<std::string> join_room_body(std::string_view room_id, const Client
 std::optional<std::string> register_candidate_body(std::string_view room_id,
                                                    std::uint32_t peer_id,
                                                    const PeerToken& token,
-                                                   std::span<const Candidate> candidates) {
+                                                   std::span<const Candidate> candidates,
+                                                   const tunnel::PublicKey& public_key) {
     if (!is_room_id_input(room_id)) {
         return std::nullopt;
     }
@@ -189,6 +224,7 @@ std::optional<std::string> register_candidate_body(std::string_view room_id,
         list.push_back(std::move(item));
     }
     body.insert("candidates", std::move(list));
+    body.insert("public_key", Value::string(format_public_key(public_key)));
     return json::serialize(body);
 }
 
@@ -384,9 +420,10 @@ std::optional<PeerView> decode_peer(const Value& v, const peer::OwnSubnets& own_
     const Value* delay_v = v.find("punch_delay_ms");
     const Value* elapsed_v = v.find("elapsed_since_ready_ms");
     const Value* cands_v = v.find("candidates");
+    const Value* key_v = v.find("public_key");
     if (!p.ready) {
-        // 4.5 원소의 필드 집합. 준비 전에는 셋 다 없어야 한다.
-        if (delay_v != nullptr || elapsed_v != nullptr || cands_v != nullptr) {
+        // 4.5 원소의 필드 집합. 준비 전에는 넷 다 없어야 한다.
+        if (delay_v != nullptr || elapsed_v != nullptr || cands_v != nullptr || key_v != nullptr) {
             return std::nullopt;
         }
         return p;
@@ -394,9 +431,12 @@ std::optional<PeerView> decode_peer(const Value& v, const peer::OwnSubnets& own_
     const auto delay = get_uint32(delay_v, 0, kUint32Max);
     const auto elapsed = get_nonnegative(elapsed_v);
     const auto* cands = cands_v ? cands_v->as_array() : nullptr;
-    if (!delay || !elapsed || cands == nullptr) {
+    const std::string* key_text = key_v ? key_v->as_string() : nullptr;
+    const auto key = key_text ? parse_public_key(*key_text) : std::nullopt;
+    if (!delay || !elapsed || cands == nullptr || !key) {
         return std::nullopt;
     }
+    p.public_key = *key;
     p.punch_delay_ms = *delay;
     p.elapsed_since_ready_ms = *elapsed;
     std::vector<Candidate> typed;

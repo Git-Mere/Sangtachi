@@ -16,6 +16,9 @@ ROOM_ID_LEN = 6
 # 2.3, 2.4. 소문자 16진수 32자. [0-9a-f] 는 ASCII 범위다. \d 를 쓰지 않는다 (유니코드 숫자를 받는다).
 _LOWER_HEX32 = re.compile(r"[0-9a-f]{32}")
 
+# 4.4 public_key. X25519 공개 키 32바이트를 소문자 16진수 64자로 적은 것이다.
+_LOWER_HEX64 = re.compile(r"[0-9a-f]{64}")
+
 # 2.7. ASCII 영문자, 숫자, 밑줄 63자. 집합을 직접 대조한다. str.isalnum() 과 정규식 \w 는 유니코드 글자를
 # 받고 $ 는 끝 줄바꿈 앞에서도 맞는다 (9장 "코드를 읽어서만 판정할 수 있는 것").
 NAME_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
@@ -52,6 +55,16 @@ def check_peer_token(value: object) -> str:
     """
     if not isinstance(value, str) or _LOWER_HEX32.fullmatch(value) is None:
         raise OpError("bad_request", "peer_token 은 소문자 16진수 32자다")
+    return value
+
+
+def check_public_key(value: object) -> str:
+    """4.4 public_key. 소문자 16진수 64자만 받는다. 형식 위반은 bad_request 다 (7.3 의 1번, 저장소 전).
+
+    형식만 본다. 낮은 차수의 점 같은 키의 판정은 클라이언트가 한다. 메시지에 값을 싣지 않는다 (4.1).
+    """
+    if not isinstance(value, str) or _LOWER_HEX64.fullmatch(value) is None:
+        raise OpError("bad_request", "public_key 는 소문자 16진수 64자다")
     return value
 
 

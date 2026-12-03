@@ -16,9 +16,9 @@
 //
 // ## 어디까지가 이 모듈인가
 //
-// 8.1 공통 검사 여덟 가운데 1~6 은 데이터그램 바이트만 보고 판정한다. 그래서 여기 있다
-// (`check_common`). 7(`drop_unknown_peer`)과 8(`drop_retired_epoch`)은 세션 표와 폐기
-// 목록을 봐야 하므로 수신 파이프라인이 한다. 8.2 의 `virtual_ip` 대조, epoch, nonce 도
+// 8.1 공통 검사 아홉 가운데 1~6 은 데이터그램 바이트만 보고 판정한다. 그래서 여기 있다
+// (`check_common`). 7(`drop_unknown_peer`), 8(`drop_bad_tag`), 9(`drop_retired_epoch`)는 세션 표와
+// 쌍 키와 폐기 목록을 봐야 하므로 수신 파이프라인이 한다. 봉인과 열기는 tunnel/crypto 다. 8.2 의 `virtual_ip` 대조, epoch, nonce 도
 // 세션 상태라 여기 없다. 8.4 `DATA` 내부 검증도 여기 없다. 이 모듈은 `DATA` 페이로드를
 // 해석하지 않고 그대로 넘긴다.
 //
@@ -41,12 +41,12 @@
 //
 // | # | 검사 | 어긋나면 | 카운터 |
 // |---|------|----------|--------|
-// | 1 | 데이터그램 길이 >= `HEADER_SIZE` | `kShort` | `drop_short` |
+// | 1 | 데이터그램 길이 >= `HEADER_SIZE + TAG_SIZE` | `kShort` | `drop_short` |
 // | 2 | magic == `TUNNEL_MAGIC` | `kMagic` | `drop_magic` |
 // | 3 | version == `TUNNEL_VERSION` | `kVersion` | `drop_version` |
 // | 4 | type 이 5장 목록에 있다 | `kUnknownType` | `drop_unknown_type` |
 // | 5 | `payload_length == 길이 - HEADER_SIZE` | `kLength` | `drop_length` |
-// | 6 | 타입별 길이 (5장 표) | `kTypeLength` | `drop_type_length` |
+// | 6 | 타입별 평문 길이 `payload_length - TAG_SIZE` (5장 표) | `kTypeLength` | `drop_type_length` |
 //
 // ### 5.7 ROSTER 수신 검증 (`decode_roster`)
 //
@@ -121,7 +121,7 @@ inline constexpr std::size_t kRosterMaxPayload =
 static_assert(kHelloPayloadSize == 20, "protocol.md 5장 HELLO 20");
 static_assert(kRosterMinPayload == 16, "protocol.md 5.7 ROSTER 16");
 static_assert(kRosterMaxPayload == 265, "protocol.md 5.7 ROSTER 265");
-static_assert(protocol::kHeaderSize + kDataMaxPayload == protocol::kMaxDatagram);
+static_assert(protocol::kHeaderSize + kDataMaxPayload + protocol::kTagSize == protocol::kMaxDatagram);
 
 // 5.7 멤버 flags. 비트 0 = 호스트와 연결됨, 비트 1~7 은 예약이다.
 inline constexpr std::uint8_t kRosterFlagConnected = 0x01;
@@ -179,14 +179,14 @@ struct Header {
 // 8.1 4번. 5장 목록에 있는 값인가.
 [[nodiscard]] bool is_known_type(std::uint8_t type) noexcept;
 
-// 8.1 6번. 그 타입에 그 페이로드 길이가 허용되는가. ROSTER 는 16~265 범위만 본다.
+// 8.1 6번. 그 타입에 그 평문 페이로드 길이가 허용되는가. ROSTER 는 16~265 범위만 본다.
 // 구조는 5.7 수신 검증 2번이 따로 본다.
 [[nodiscard]] bool payload_length_ok(PacketType type, std::size_t length) noexcept;
 
 struct CommonCheck {
     PacketError error = PacketError::kNone;
     Header header;                       // 통과했을 때만 뜻이 있다
-    std::span<const std::byte> payload;  // 데이터그램 안을 가리킨다. 통과했을 때만 있다
+    std::span<const std::byte> payload;  // 데이터그램 안의 암호문과 태그. 통과했을 때만 있다
 
     [[nodiscard]] constexpr bool ok() const noexcept { return error == PacketError::kNone; }
     [[nodiscard]] constexpr PacketType type() const noexcept {
@@ -198,18 +198,13 @@ struct CommonCheck {
 [[nodiscard]] CommonCheck check_common(std::span<const std::byte> datagram) noexcept;
 
 // 보내는 패킷의 헤더 가운데 부르는 쪽이 정하는 셋. magic, version 은 3장 상수이고
-// payload_length 는 페이로드 크기다.
+// payload_length 는 봉인한 페이로드 크기다 (tunnel/crypto 의 seal_packet).
 struct HeaderFields {
     std::uint32_t peer_id = 0;
     std::uint32_t session_epoch = 0;
     std::uint32_t sequence = 0;
 };
 
-// 헤더와 페이로드를 `out` 에 잇고 쓴 바이트 수를 돌려준다. 페이로드 길이가 8.1 6번에
-// 어긋나거나 `out` 이 모자라면 아무것도 쓰지 않고 0 이다.
-[[nodiscard]] std::size_t build_packet(PacketType type, const HeaderFields& fields,
-                                       std::span<const std::byte> payload,
-                                       std::span<std::byte> out) noexcept;
 
 // --- 5.1 HELLO, 5.2 HELLO_ACK ---
 

@@ -1,4 +1,4 @@
-# Tunnel Protocol v1
+# Tunnel Protocol v2
 
 **Project:** Direct-First P2P Virtual Network for Multiplayer Games
 **Status:** Fixed before implementation. If this document and the code differ, the code is wrong.
@@ -12,58 +12,46 @@ The goal is that **the implementer never has to invent anything.** If a value is
 
 ## 1. Scope and Assumptions
 
-| Item | v1 fixed value |
+| Item | v2 fixed value |
 |------|-----------|
 | Outer transport | IPv4 UDP only |
 | Inner payload | IPv4 packets only. Inner IPv6 is dropped and a counter is incremented |
 | Byte order | Every multi-byte integer is **big-endian** |
 | Peer count | At most 10 peers per room. One host and nine players, and a tunnel is a pair of the host and each player |
-| Encryption | None (Chapter 2) |
+| Encryption | Every packet is sealed with the pair keys (Chapter 2, 4.6) |
 
-IPv6 support is v2 or later. v1 opens sockets with `AF_INET` only and resolves STUN servers to IPv4 only.
+IPv6 support is outside the scope of this version. v2 opens sockets with `AF_INET` only and resolves STUN servers to IPv4 only.
 
 ---
 
 ## 2. Security Model
 
-**v1 provides no confidentiality, no integrity, no peer authentication, and no replay-attack defense.** This is not an omission. It is an explicit choice.
+**v2 provides confidentiality and integrity of the tunnel payload, peer authentication, and replay defense.** Every packet is sealed with that pair's keys (4.6 Keys and
+Sealing), and the receiver drops a packet whose tag does not match before the epoch, replay and per-type content checks (check 8 of 8.1 Common Checks). The decision and the rejected alternatives belong to
+[ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md).
 
-An on-path or off-path attacker who knows or guesses `peer_id` and `session_epoch` can do the following.
+**The premise is that the peer public key given by the control plane is genuine.** Public keys travel over the control plane protected by TLS. The assumption of trusting that server and
+its consequences belong to [`control_plane.md`](control_plane.md) 1.2 Trust Assumptions. The server, or whoever holds the server key, can swap a public key and become a man in the middle.
+
+An attacker without the pair keys cannot make a packet that will be accepted, even on the path. So the following are blocked.
 
 - Eavesdrop on and tamper with game traffic
-- Inject arbitrary packets
-- Force session termination with a forged `CLOSE`
-- Hijack traffic by abusing endpoint roaming (10.5)
+- Inject arbitrary packets. This includes forged `HELLO`, forged `CLOSE`, and forged `ROSTER`
+- End the session on both sides by triggering 9.5 Renegotiation with a forged `HELLO`. In v1 `peer_id` alone was enough
 
-**Forcing session renegotiation with a forged `HELLO` has a weaker precondition. `peer_id` alone is enough.**
-The trigger for renegotiation is "a `HELLO` with an epoch different from the pinned one" (9.3), so the
-attacker does not need to know the epoch and can put in any value. The only remaining check a `HELLO` has
-to pass is the `virtual_ip` match (5.1), and that value is predictable: one of the ten from `10.100.0.1`
-to `10.100.0.10`.
+**What is not blocked is stated here.**
 
-**One shot ends the session on both sides. This is certain, not merely reachable.** There are four paths.
+| What | Why |
+|------|-----|
+| Header and metadata exposure | The 20-byte header is plaintext. `peer_id`, `session_epoch`, `sequence`, length, timing, and addresses are visible |
+| Dropping and delaying | An on-path attacker can refuse to let packets through. Disconnection is decided by the idle timeout |
+| Sending a real packet first from another source | An on-path attacker can send a packet it received from a forged source first. That packet has a valid tag, so the reply goes to that address. The amount is bound by the shared budget for unverified destinations in 9.4 Transition Table, and switching `peer_endpoint` is blocked by the path verification of 10.4 (c) |
+| The peer itself | A peer that holds the pair keys can send anything. The caps on tables that grow with peer input (chapter 3) are the defense for that case |
+| Replay of an old epoch's `HELLO` | If an old epoch's `HELLO` under the same key is replayed after the retired list has forgotten it, 9.5 Renegotiation runs. Within one join there is no normal path where the peer changes its epoch (4.3), so such a `HELLO` does not arise |
 
-- Step 1 of 9.5 Renegotiation puts the real peer's live epoch on the retired list. Every packet the peer
-  sends after that is dropped by check 8 of 8.1 Common Checks with `drop_retired_epoch`
-- If the peer is `CONNECTED`, it has already stopped `HELLO` retransmission per 10.3 Punch. Even if the peer
-  is still punching, its retransmitted `HELLO` carries the retired epoch and is dropped by the same check
-- Check 8 comes before 8.2 Epoch and Source Checks and 9.3 Epoch Rules. So that `HELLO` cannot become a
-  renegotiation trigger
-- The peer draws a new epoch only when it starts a fresh attempt from `IDLE` per 9.6 Failure Transitions.
-  That is after the peer has burned the 50s idle timeout, which is later than our 10s punch deadline
-
-The result is **`PEER_HANDSHAKE_FAILED` after 10s on our side and `TUNNEL_DROPPED` after 50s on the peer's side**.
-The caps of 9.5 Renegotiation (count and interval) only make the repeat cost finite. They do not stop this one shot.
-
-**The final report must state this precondition as `peer_id` alone.**
-
-> **Why.** Writing that both are needed overstates the attack difficulty.
+The final report must state the limits in the table above.
 
 The `DATA` inner validation of 8.4 is **not an attack defense.** It is a hygiene device against accidental injection from misdelivery, bugs, and wrong routing.
-
-The basis for this choice is the non-goals in `spec.md`. Developing our own cryptographic algorithm
-and authenticated peer sessions are stretch goals outside v1 scope. The final report must state this
-limitation.
 
 **This chapter covers only threats on the tunnel path.** The trust assumptions of the control plane
 path (TLS, unauthenticated callers, `room_id` as the only secret for joining) and their consequences
@@ -72,11 +60,11 @@ both limitations side by side.
 
 That said, **paths that harm third parties are either blocked or capped. The document states which is which.**
 
-| Path | What v1 does |
+| Path | What v2 does |
 |------|--------------|
 | Amplification — a candidate or a receive source is a broadcast or multicast address | **Blocked.** This is why the candidate hygiene of 10.1 Candidate Collection and Hygiene and the source hygiene of chapter 7 are mandatory |
 | Unicast reflection — an arbitrary third-party address enters the candidate list | **Not blocked. Only capped.** 8 candidates (`MAX_CANDIDATES`) x 10s of punching / 200ms = at most 400 shots, and retransmission stops once `CONNECTED` is reached |
-| Unicast reflection — replies to a forged source (`HELLO_ACK`, `PONG`, verification `HELLO`) | **Not blocked. Only capped.** The shared budget for unverified destinations in 9.4 Transition Table limits this to 5 packets per second and 10 packets in a burst per session |
+| Unicast reflection — replies to a forged source (`HELLO_ACK`, `PONG`, verification `HELLO`) | **Not blocked. Only capped.** A packet that draws a reply must have a valid tag, so only an attacker on the path that sends a real packet first from another source can do this. The shared budget for unverified destinations in 9.4 Transition Table limits this to 5 packets per second and 10 packets in a burst per session |
 
 **The control plane is not the only party that can insert candidates.** A peer that joined the room can
 register any unicast address with `register_candidate`, and the server checks only the format. That a
@@ -89,10 +77,11 @@ malicious server can do the same is stated in `control_plane.md` 1.2 Trust Assum
 
 ```cpp
 constexpr uint32_t TUNNEL_MAGIC   = 0x53414E47;  // "SANG"
-constexpr uint8_t  TUNNEL_VERSION = 0x01;
+constexpr uint8_t  TUNNEL_VERSION = 0x02;
 constexpr size_t   HEADER_SIZE    = 20;
-constexpr size_t   MAX_INNER      = 1452;
-constexpr size_t   MAX_DATAGRAM   = HEADER_SIZE + MAX_INNER;   // 1472
+constexpr size_t   TAG_SIZE       = 16;                        // tag of 4.6 sealing
+constexpr size_t   MAX_INNER      = 1436;
+constexpr size_t   MAX_DATAGRAM   = HEADER_SIZE + MAX_INNER + TAG_SIZE;   // 1472
 constexpr uint32_t STUN_COOKIE    = 0x2112A442;                // RFC 5389
 constexpr size_t   MAX_CANDIDATES = 8;                         // cap per peer
 constexpr size_t   MAX_PEERS      = 10;                        // people in one room. Also the cap in 5.7 ROSTER
@@ -110,7 +99,7 @@ constexpr size_t   UNVERIFIED_TX_REFILL  = 5;                  // 9.4 refill per
 **Four tables grow from peer input, and all four carry a cap.** The candidate list (`MAX_CANDIDATES`),
 `pending_pings` (`MAX_PENDING_PINGS`), tentative paths (`MAX_PROBE_PATHS`), the retired list
 (`MAX_RETIRED_EPOCHS`). **Do not create a new uncapped table that grows from peer input.**
-We do not authenticate the peer, so every input that grows such a table can be forged.
+Authentication only shows that a packet came from the peer. The peer itself can grow such a table (chapter 2).
 
 **A table that grows only from our own attempts carries no cap.** The attempt-nonce retired list of
 5.1 `HELLO` is that table. An entry appears only when we start a new attempt and disappears 2 minutes
@@ -131,9 +120,9 @@ preserved if the magic value is ever changed.
 ```text
  Offset  Size  Field             Type        Description
    0      4   magic             uint32 BE   fixed 0x53414E47
-   4      1   version           uint8       fixed 0x01
+   4      1   version           uint8       fixed 0x02
    5      1   type              uint8       PacketType (Chapter 5)
-   6      2   payload_length    uint16 BE   number of bytes after the header
+   6      2   payload_length    uint16 BE   number of bytes after the header. Sum of ciphertext and tag (4.6)
    8      4   peer_id           uint32 BE   sending peer identifier
   12      4   session_epoch     uint32 BE   identifier of the sending peer's current session attempt
   16      4   sequence          uint32 BE   per-direction monotonically increasing counter
@@ -165,10 +154,10 @@ With a weak random source, the probability of the same value on each retry grows
 fails to filter packets from the previous attempt. A predictable value lowers the threat precondition of Chapter 2 by that much.
 
 It is a 32-bit random number, so collisions are possible. An epoch is kept on a **retired list** for
-up to 2 minutes, and every packet carrying an epoch on the retired list is dropped (check 8 of 8.1
+up to 2 minutes, and every packet carrying an epoch on the retired list is dropped (check 9 of 8.1
 Common Checks).
 
-**What we keep is the peer's epoch.** Check 8 looks at the `session_epoch` of the received packet,
+**What we keep is the peer's epoch.** Check 9 looks at the `session_epoch` of the received packet,
 and that is **the sender's value, that is, the peer's.** Putting our own past epoch there matches no
 received packet, so it filters nothing. There are two registration cases.
 
@@ -195,13 +184,13 @@ list is full, the oldest one is evicted. Entries come only from our own previous
 from the peer's previous epochs (1 per renegotiation). The count and interval of renegotiation are limited
 by 9.5 Renegotiation.
 
-> **Why.** Without the cap, the table that check 8 of 8.1 consults on every received packet grows without bound.
+> **Why.** Without the cap, the table that check 9 of 8.1 consults on every received packet grows without bound.
 
 **The cap comes before the 2-minute retention. So the 2 minutes is best-effort, not a guarantee.** If more
 than 16 entries arrive within 2 minutes, the oldest is evicted before its time is up. This does happen when
 fast local retries and renegotiations overlap.
 
-If a packet carrying an evicted epoch arrives late, it passes check 8 of 8.1. At that point **the epoch pin
+If a packet carrying an evicted epoch arrives late, it passes check 9 of 8.1. At that point **the epoch pin
 comparison remains as a second line of defense.**
 
 - It differs from the pinned value, so any type other than `HELLO` is dropped with `drop_stale_epoch`
@@ -216,24 +205,30 @@ fail for 2 minutes".
 
 - **One counter per direction, per session attempt.** Types are not distinguished.
 - **The first packet sent in an attempt has `sequence = 0`.** Assign the current value right before sending, then add 1. Retransmissions also get a new number.
-- Wraps at 32 bits.
+- **It does not wrap.** After an attempt has used `0xFFFFFFFF`, that session sends nothing more and raises `tx_drop_seq_exhausted`.
+  Wrapping would repeat the 4.6 nonce under the same key. The peer ends that session by the idle timeout (chapter 11)
+- The receiver's ordering does not assume wrapping either. It is an unsigned 32-bit magnitude comparison (`is_newer` below)
 
 ```cpp
 // Is a strictly newer than b. a == b is false.
 bool is_newer(uint32_t a, uint32_t b) {
-    return a != b && (uint32_t)(a - b) < 0x80000000u;
+    return a > b;
 }
 ```
 
 If it returned true for `a == b`, a duplicate would be classified as a new packet and replay defense would be defeated.
+
+> **Why not assume wrapping.** A comparison that assumes wrapping (`(uint32_t)(a - b) < 0x80000000`) treats `sequence = 0` as a new number when `highest` is `0x80000001`.
+> Replaying an old packet of the same epoch captured on the path pushes the window forward because its tag is valid,
+> and the real packets after it become `drop_too_old`. The sender does not wrap, so a magnitude comparison is correct.
 
 ### 4.5 Duplicate Suppression and Loss Accounting
 
 The receiver keeps the state below per peer epoch.
 
 ```cpp
-uint32_t highest;      // highest sequence received so far (32-bit wrap)
-uint64_t position;     // wrap-free 64-bit extended position of highest
+uint32_t highest;      // highest sequence received so far
+uint64_t position;     // position of highest. Starts at REPLAY_WINDOW and grows by each advance
 uint64_t seen_bits;    // receive bitmap for back=1..REPLAY_WINDOW. back=b is bit (b-1)
 bool     initialized;
 ```
@@ -256,7 +251,7 @@ if seq == highest:
     -> drop, drop_duplicate
 
 if is_newer(seq, highest):                         // advance
-    shift = (uint32_t)(seq - highest)              // 1 .. 2^31-1
+    shift = seq - highest                          // 1 .. 2^32-1
     if      shift >  64:  seen_bits = 0
     else if shift == 64:  seen_bits = uint64_t{1} << 63
     else:                 seen_bits = (seen_bits << shift) | (uint64_t{1} << (shift-1))
@@ -265,7 +260,7 @@ if is_newer(seq, highest):                         // advance
     -> accept (advance). This packet's pkt_pos = position
 
 otherwise (old):
-    back = (uint32_t)(highest - seq)               // 1 .. 2^31
+    back = highest - seq                           // 1 .. 2^32-1
     back > REPLAY_WINDOW                 -> drop, drop_too_old
     seen_bits & (uint64_t{1}<<(back-1))  -> drop, drop_duplicate
     seen_bits |= uint64_t{1} << (back-1)
@@ -313,7 +308,7 @@ accounting.
 
 **If the connected signal is lost or arrives reordered, the start of accounting is delayed until the next signal.** Loss in
 between is not counted. If a 10.4 (c) validation `HELLO` goes to an unreachable address after `CONNECTED`,
-that number stays as loss. v1 accepts this limit.
+that number stays as loss. v2 accepts this limit.
 
 ```text
 baseline = position          // value after processing the packet that met the start condition
@@ -326,7 +321,7 @@ loss      = expected - accepted
 loss rate = loss / expected if expected > 0, else 0
 ```
 
-It is computed from the wrap-free 64-bit `position`, not the 32-bit `sequence`, so the values do not collapse when the sequence wraps around.
+`position` is 64-bit. It starts at `REPLAY_WINDOW` and grows by each advance of `sequence`, so it does not overflow.
 
 `pkt_pos` is the updated `position` for an advancing packet and `position - back` for a reordered packet.
 Reordered packets at or below `baseline` are excluded exactly.
@@ -355,22 +350,61 @@ When and in what form these values are logged is owned by
 [`architecture.md`](architecture.md) chapter 9 Log Output. The segment values uploaded to the telemetry
 service are set by `architecture.md` chapter 9 Telemetry Upload.
 
+### 4.6 Keys and Sealing
+
+**There is one key pair per join.** When the client starts `create_room` or `join_room`, it draws a fresh X25519 (RFC 7748) key pair.
+The private key never leaves the process. The public key is uploaded as `public_key` of [`control_plane.md`](control_plane.md) 4.4 `register_candidate`,
+and the peer's key is received in the ready element of 4.5 `get_peers` and 4.6 `host_report`. If the key cannot be made, the client does not send the request
+and ends that attempt with `CONTROL_PLANE_EXCHANGE_FAILED`. It does not substitute a fixed or weak value.
+
+**There are two pair keys.** One per direction.
+
+```text
+shared = X25519(own private key, peer public key)
+info   = "sangtachi tunnel v2" || pub_lo || pub_hi       (the two public keys after the ASCII label. lo is the one smaller in byte order)
+okm    = HKDF-SHA256(no salt, ikm = shared, info, 64 bytes)   (RFC 5869)
+okm[0..32)  = key for the direction sent by the side whose public key is pub_lo
+okm[32..64) = key for the direction sent by the side whose public key is pub_hi
+```
+
+If `shared` is all zero (a low-order point) or the two public keys are equal, the pair keys cannot be made. No session is made with that peer, and it is
+`CONTROL_PLANE_EXCHANGE_FAILED` of 9.6 Failure Transitions.
+
+**Sealing is ChaCha20-Poly1305 (RFC 8439).** It is the same for every type.
+
+```text
+datagram = header(20) || ciphertext(plaintext length) || tag(16)
+nonce    = header[8..20)     the sender's peer_id, session_epoch, sequence. The wire bytes as they are
+AAD      = header[0..20)
+key      = pair key of the sending direction
+```
+
+- `payload_length` is the sum of ciphertext and tag. The lengths in the chapter 5 table are plaintext lengths
+- Each direction has a different key, so the nonces of the two directions may be equal. Within one direction, `peer_id` and `session_epoch` stay the same for the attempt
+  and `sequence` does not wrap (4.4), so a nonce never repeats
+- The receiver opens with that session's receive-direction key in check 8 of 8.1 Common Checks. A wrong tag is `drop_bad_tag`. Every later check and side effect
+  uses the opened plaintext
+
+> **Why not carry the key in `HELLO`.** Then there is no key to authenticate the first `HELLO`. A forged `HELLO` carrying a new epoch and the attacker's key would trigger 9.5
+> Renegotiation. Carrying it over the control plane seals from `HELLO` on. The decision and the rejected alternatives belong to [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md).
+
 ---
 
 ## 5. Packet Types
 
-| Value | Name | Payload length | Purpose |
-|----|------|---------------|------|
+| Value | Name | Plaintext payload length | Purpose |
+|----|------|--------------------|------|
 | `0x01` | `HELLO` | 20 | Hole punching and handshake initiation |
 | `0x02` | `HELLO_ACK` | 20 | Proves the peer's `HELLO` was actually received |
 | `0x03` | `KEEPALIVE` | 0 | Keeps the NAT mapping alive |
-| `0x04` | `DATA` | 20 ~ 1452 | Carries an inner IPv4 packet |
+| `0x04` | `DATA` | 20 ~ 1436 | Carries an inner IPv4 packet |
 | `0x05` | `PING` | 8 | RTT measurement request |
 | `0x06` | `PONG` | 8 | RTT measurement response |
 | `0x07` | `CLOSE` | 1 | Graceful shutdown notice |
 | `0x08` | `ROSTER` | 16 ~ 265 | Room roster and member names and connection state. Only the host sends it |
 
-A value not in the list is dropped and `drop_unknown_type` is incremented.
+A value not in the list is dropped and `drop_unknown_type` is incremented. On the wire every type is sealed: the ciphertext takes the place of the plaintext and a 16-byte tag follows it (4.6).
+The layouts in the sections below are plaintext.
 
 ### 5.1 HELLO (20 bytes)
 
@@ -406,7 +440,7 @@ path-validation responses cannot be told apart from handshake responses.
 
 No payload.
 
-### 5.4 DATA (20 ~ 1452 bytes)
+### 5.4 DATA (20 ~ 1436 bytes)
 
 The payload is a **complete inner IPv4 packet**. No Ethernet header, no additional wrapping.
 
@@ -631,8 +665,8 @@ the same value emits nothing.
   virtual IP is `tx_drop_no_route`
 
 > **Why.** The allow list is not widened by remote input. If the roster decided the validation set,
-> forging the roster would be the same as being allowed in. In v1, which does not authenticate the
-> host, anyone on the path can build that value (Chapter 2).
+> the roster's content would be the same as being allowed in. The host seals the roster, so a third party on the path
+> cannot build it, but it is the host's own input (Chapter 2).
 
 **`generation` only has meaning while the room lives.** When a session is newly established the
 receiver accepts from 0. If the host restarts the room ends (ADR 0006 decision 4), so the value
@@ -769,7 +803,7 @@ checks are 8.4 `DATA` Inner Validation, 5.5 `PONG` matching, the 5.6 `CLOSE` rea
 before 8.2. Side effects happen only after every check passes. **The one exception is 9.5 Renegotiation.** As 4.5 states, when 8.2 sends a
 `HELLO` with another epoch to 9.5, renegotiation runs before 8.3.
 
-> **Why.** One counter should point to one cause. Network duplication is `drop_duplicate`, a packet with a mismatching epoch is
+> **Why.** One counter should point to one cause. A packet that does not open with the pair key is 8.1 `drop_bad_tag`, network duplication is `drop_duplicate`, a packet with a mismatching epoch is
 > 8.1 `drop_retired_epoch` or an 8.2 counter, and a content error is the per-type counter. With the per-type checks first, a
 > `PONG` duplicated by the network would reach an entry already matched and removed, and be mixed into `drop_unmatched_pong`. The decision and the rejected alternative are in
 > [ADR 0021](decisions/0021-per-type-checks-come-after-replay-suppression.md).
@@ -778,14 +812,19 @@ before 8.2. Side effects happen only after every check passes. **The one excepti
 
 | # | Check | Failure counter |
 |---|------|-------------|
-| 1 | `len >= HEADER_SIZE` | `drop_short` |
+| 1 | `len >= HEADER_SIZE + TAG_SIZE` | `drop_short` |
 | 2 | `magic == TUNNEL_MAGIC` | `drop_magic` |
 | 3 | `version == TUNNEL_VERSION` | `drop_version` |
 | 4 | `type` is in the Chapter 5 list | `drop_unknown_type` |
 | 5 | `payload_length == len - HEADER_SIZE` | `drop_length` |
-| 6 | Per-type length rule met: `HELLO`/`HELLO_ACK` exactly 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1452, `ROSTER` 16~265 (the structure is checked separately by check 2 of the 5.7 receive validation) | `drop_type_length` |
+| 6 | Plaintext length `payload_length - TAG_SIZE` meets the per-type rule: `HELLO`/`HELLO_ACK` exactly 20, `KEEPALIVE` 0, `PING`/`PONG` 8, `CLOSE` 1, `DATA` 20~1436, `ROSTER` 16~265 (the structure is checked separately by check 2 of the 5.7 receive validation) | `drop_type_length` |
 | 7 | `peer_id` matches the ID of a peer that has a session (5.7) | `drop_unknown_peer` |
-| 8 | `session_epoch` is not on the retired list | `drop_retired_epoch` |
+| 8 | Opens with that session's receive-direction pair key (4.6) | `drop_bad_tag` |
+| 9 | `session_epoch` is not on the retired list | `drop_retired_epoch` |
+
+**Everything after check 8 runs on the opened plaintext and the authenticated header.** Check 9 and later decisions and side effects happen only for packets from the side holding the pair keys.
+Check 8 is before check 9 so that forged packets are not mixed into `drop_retired_epoch`. Check 8 is after check 7 because the session must be known before
+the key is known. Check 1 guarantees room for the tag, so the subtraction in check 6 does not go below 0.
 
 ### 8.2 Epoch and Source Checks
 
@@ -794,15 +833,15 @@ after the epoch is pinned. The two types pass for different reasons.
 
 - **`HELLO_ACK` proves itself with `echo_nonce`.** It returns the 128-bit random number we sent, which is
   evidence that the packet came from the side that actually received our `HELLO`
-- **`HELLO` proves nothing.** The nonce is a fresh value drawn by the sender. `HELLO` passes because it is
-  the trigger that pins the epoch, and this property is why Chapter 2 states the precondition of a forged
-  `HELLO` as `peer_id` alone
+- **`HELLO` proves nothing by its content.** The nonce is a fresh value drawn by the sender.
+  `HELLO` passes because it is the trigger that pins the epoch. That the `HELLO` came from the peer
+  holding the pair keys was already shown by check 8 of 8.1
 
 **`HELLO` and `HELLO_ACK` are checked against `virtual_ip` before the epoch decision (5.1 `HELLO`).** This
 check precedes every row of the table below; on mismatch the packet is dropped and `drop_vip_mismatch` is
 incremented.
 
-> **Why.** Placed after epoch pinning, a single forged `HELLO` would pin the epoch first.
+> **Why.** Placed after epoch pinning, a single `HELLO` with a wrong virtual IP would pin the epoch first.
 
 | Type | Rule |
 |------|------|
@@ -855,15 +894,17 @@ would catch the restarted peer's first `HELLO` in the previous attempt's window.
 
 | # | Check | Failure counter |
 |---|------|-------------|
-| 9 | State is `CONNECTED` | `drop_data_early` |
-| 10 | Inner IP version nibble == 4 | `drop_inner_not_ipv4` |
-| 11 | Inner IHL is 5~15 and `IHL*4 <= payload_length` | `drop_inner_ihl` |
-| 12 | Inner IPv4 header checksum valid | `drop_inner_checksum` |
-| 13 | Inner `total_length == payload_length` | `drop_inner_length` |
-| 14 | Inner source IP == that session's peer virtual IP | `drop_inner_src` |
-| 15 | Inner destination IP == our own virtual IP | `drop_inner_dst` |
+| 10 | State is `CONNECTED` | `drop_data_early` |
+| 11 | Inner IP version nibble == 4 | `drop_inner_not_ipv4` |
+| 12 | Inner IHL is 5~15 and `IHL*4 <= plaintext length` | `drop_inner_ihl` |
+| 13 | Inner IPv4 header checksum valid | `drop_inner_checksum` |
+| 14 | Inner `total_length == plaintext length` | `drop_inner_length` |
+| 15 | Inner source IP == that session's peer virtual IP | `drop_inner_src` |
+| 16 | Inner destination IP == our own virtual IP | `drop_inner_dst` |
 
-Checks 14 and 15 are hygiene devices against accidental injection from misdelivery and routing bugs. As stated in Chapter 2, they are **not an attack defense.**
+The numbers continue from 8.1. The plaintext length is `payload_length - TAG_SIZE` (4.6).
+
+Checks 15 and 16 are hygiene devices against accidental injection from misdelivery and routing bugs. As stated in Chapter 2, they are **not claimed as an attack defense.**
 
 ### 8.5 Transmit-Side Validation
 
@@ -1039,9 +1080,9 @@ for the renegotiation reply. It is one reply with no amplification, so it is saf
 its path changed. Switching `peer_endpoint`, by contrast, has to pass the conditions of 10.4 Endpoint Learning. A single reply and
 a bulk switch are different decisions.
 
-**Transmissions to unverified destinations share a common budget.** One forged `HELLO` yields one reply, so
-there is no amplification, but if the attacker keeps sending packets with the same epoch, that many transmissions go
-to the forged address. In `CONNECTED` there is no end point either.
+**Transmissions to unverified destinations share a common budget.** One `HELLO` from a source outside the candidate set yields one reply, so
+there is no amplification, but if such packets keep arriving, that many transmissions go to that address. In `CONNECTED` there is no end
+point either. The tag must be valid, so only a party on the path that sends a real packet first from another source can use this path (Chapter 2).
 
 An **unverified destination** is an address that is neither `peer_endpoint` nor in the approved candidate set. Transmissions
 to such addresses are of three kinds, and **all three draw from one budget.**
@@ -1100,7 +1141,7 @@ that interval are used only for state transitions and source learning.
 | `FAILED` | Drop everything regardless of type, `drop_terminal_state` |
 | `CLOSED` | Drop everything regardless of type, `drop_terminal_state` |
 
-**This decision comes after all of 8.1 Common Checks 1-8 and before 8.2.** A session kept in a terminal state still counts as "a
+**This decision comes after all of 8.1 Common Checks 1-9 and before 8.2.** A session kept in a terminal state still counts as "a
 peer that has a session" for check 7 of 8.1 (5.6 `CLOSE`). So even a packet addressed to a finished session is
 `drop_retired_epoch` if its epoch is on the retired list.
 
@@ -1117,8 +1158,11 @@ is waiting out its idle timeout.
 
 Receiving a `HELLO` with an epoch different from the pinned one means the peer started a new attempt.
 
-**Check the caps first.** Renegotiation can be triggered by a single forged `HELLO` (Chapter 2), and each one fills one slot of the retired list
-and rolls the punch deadline back. Without caps the deadline keeps being pushed, and the session neither reaches `CONNECTED`
+**The triggering `HELLO` has passed check 8 of 8.1.** Only the peer holding the pair keys can send it. Keys do not change within a join (4.6), so
+a `HELLO` with another epoch is also checked with the current pair keys.
+
+**Check the caps first.** Each renegotiation fills one slot of the retired list and rolls the punch deadline back. Without caps, when the peer keeps
+renegotiating or an old epoch's `HELLO` is replayed (Chapter 2), the deadline keeps being pushed, and the session neither reaches `CONNECTED`
 nor ends in failure.
 
 | Condition | Action |
@@ -1126,11 +1170,10 @@ nor ends in failure.
 | Within `MIN_RENEG_INTERVAL_MS` (1000ms) of the **last accepted** renegotiation | Drop, `drop_reneg_rate` |
 | Renegotiation count of this attempt already at `MAX_RENEGOTIATIONS` (8) | Drop, `drop_reneg_limit` |
 
-**The count does not recover until the attempt ends. The consequence is stated here.** If forged `HELLO`s exhaust the 8,
-then **even the real peer's restart is dropped with `drop_reneg_limit`.** That session hits the punch deadline,
-ends per 9.6, and the only recovery is a new attempt from `IDLE`. This is an availability limitation v1 accepts.
-Recovering would need a rule like "count only renegotiations from a verified source", and source verification
-is exactly what this protocol does not yet have.
+**The count does not recover until the attempt ends. The consequence is stated here.** Once the 8 are used up,
+**even the real peer's restart is dropped with `drop_reneg_limit`.** That session hits the punch deadline,
+ends per 9.6, and the only recovery is a new attempt from `IDLE`. Only the peer holding the pair keys and a replay of an old
+epoch's `HELLO` can use them up (Chapter 2). This is an availability limitation v2 accepts.
 
 **The normal path does not hit these caps.** Once a renegotiation happens, step 4 pins the new epoch, so
 `HELLO` retransmissions of the same attempt are no longer "a different epoch" and are handled as ordinary `HELLO`s. The interval
@@ -1138,7 +1181,7 @@ limit catches only the case where yet another epoch arrives within 1 second, and
 1 second later. That is, a normal retry on the same socket is delayed by at most 1 second and does not fail.
 
 **A process restart is different.** That case follows the limitation of 10.4 Endpoint Learning regardless of
-these caps, and v1 does not guarantee recovery.
+these caps, and v2 does not guarantee recovery.
 
 **The reference time is the time of the accepted renegotiation.** A `HELLO` dropped by the caps does not update
 that time. If it did, an attacker could extend the cooldown forever just by continuing to send, blocking even
@@ -1247,7 +1290,7 @@ that participant is a new peer. What the process does after that is decided by
 
 > **Why.** There is no rejoin ([`control_plane.md`](control_plane.md) 4.3 `join_room`), so even an automatic
 > rejoin gets a new `peer_id` and a new virtual IP. To the game that is a different peer, so the connection
-> on top of it breaks anyway. v1 has no procedure that continues the old session, as 10.4 Endpoint Learning
+> on top of it breaks anyway. v2 has no procedure that continues the old session, as 10.4 Endpoint Learning
 > records. The decision and the rejected alternatives are in [ADR 0025](decisions/0025-decisions-before-phase-5.md).
 
 The basis for the three rules above follows.
@@ -1301,7 +1344,7 @@ step 6). Neither changes until the next collection.
 in the own-subnet set until the next collection. Meanwhile broadcast sources from that subnet pass Chapter
 7, and a received candidate with that address passes hygiene. Replies to such a source are bound by the common unverified-destination budget of the 9.4 Transition
 Table. However, if that address is an approved candidate or `peer_endpoint`, it is outside the budget and
-not bound. Recollecting on interface change notifications is not in v1.
+not bound. Recollecting on interface change notifications is not in v2.
 
 **Local candidate decision.** For each IPv4 address, apply two stages in order.
 
@@ -1498,7 +1541,7 @@ by `polling interval (500ms) + the difference in delivery delay of the two respo
 
 ### 10.4 Endpoint Learning
 
-v1 uses **learning** instead of fixed nomination.
+v2 uses **learning** instead of fixed nomination.
 
 ```text
 peer_endpoint = source endpoint of the most recent packet satisfying all of the conditions below
@@ -1589,7 +1632,7 @@ safer.** The price is that validation of the real path is delayed.
 **That price is stated exactly. It is not "it clears after 5 seconds".** If the attacker refills slots as soon as they free up,
 that session never validates a new endpoint. That is, sustained source forgery can block that
 session's path-switching ability indefinitely, and if the path really had changed, it ends with `TUNNEL_DROPPED` after the
-50-second idle timeout. This is a limitation v1 accepts.
+50-second idle timeout. This is a limitation v2 accepts.
 
 > **Why.** Fairness would require a per-source cooldown, but per-source fairness does not hold against a
 > peer who can forge sources.
@@ -1619,7 +1662,7 @@ things were not confirmed.
   was not seen
 - No packet capture was taken on either side
 
-**Therefore v1 does not guarantee that (c) recovers from NAT rebinding.** Precisely: it does not guarantee
+**Therefore v2 does not guarantee that (c) recovers from NAT rebinding.** Precisely: it does not guarantee
 recovery for endpoint changes consistent with the tested behavior (only the source port changed). Actual
 rebinding was not induced and tested, so it is not claimed that "it fails on every rebinding".
 
@@ -1656,10 +1699,10 @@ To recover, both sides have to start a new attempt from `IDLE`, and the survivin
 the 50 seconds above. After that, per 9.6 Failure Transitions, the player joins again. When 4.3 `session_epoch` says it blocks "delayed packets from a previous attempt after a restart or retry",
 it means **filtering delayed packets**, not reconnecting a restarted session.
 
-There is a method where the surviving side re-polls the control plane and receives the peer's new candidates. v1 does not
+There is a method where the surviving side re-polls the control plane and receives the peer's new candidates. v2 does not
 adopt it. There is no rejoin (`control_plane.md` 4.3 `join_room`), so the restarted side comes in with a new `peer_id` and
 a newly assigned virtual IP, and to the surviving side that is **a different peer**. Adding this procedure would first require a rule
-that attaches a new peer to an old session, and v1 has no such rule.
+that attaches a new peer to an old session, and v2 has no such rule.
 
 (c) is not removed. There are two reasons.
 
@@ -1700,20 +1743,19 @@ When the endpoint changes, increment the `endpoint_learned` counter. If this val
 
 ### 10.5 Security Consequences
 
-Thanks to the path validation of 10.4 (c), an attacker who knows the session identifiers and **forges only the source to redirect the whole `DATA`
-flow to a third party** is blocked even in v1. The validation `HELLO` goes to the forged address, so
-the attacker cannot answer, and without an answer `peer_endpoint` does not switch.
+Thanks to the path validation of 10.4 (c), an attacker who has obtained a real packet and **forges only the source to redirect the whole `DATA`
+flow to a third party** is blocked. The validation `HELLO` goes to the forged address, so
+the attacker cannot answer, and without an answer `peer_endpoint` does not switch. A side without the pair keys
+cannot even make a new packet to send from that source (check 8 of 8.1).
 
 **Blocking and limiting are distinguished, and so are their owners.** Bulk switching of the `DATA` flow is blocked by the path validation of
 10.4 (c). The validation `HELLO` itself still goes out to the forged address, and **its volume is
 limited by the common unverified-destination budget of 9.4 Transition Table.** What 10.4 (c) sets is the number of concurrent tentative paths and
 the transmissions per path, not a rate cap. The numbers are written only in 9.4 Transition Table.
 
-What is not blocked still remains. If the attacker uses an address that can actually receive packets
-(its own address), it passes path validation and can pull the traffic to itself. Reading and
-tampering with the content is not blocked either. Under the premise of Chapter 2, v1 does not block
-these, and when encryption and peer authentication are introduced, a MAC has to be attached to path
-validation.
+**Path validation also carries a MAC.** The validation `HELLO` and its echo `HELLO_ACK` are also sealed with the pair keys (4.6), so a side without the pair keys cannot
+make the echo. What remains is an attacker on the path that relays the real peer's packets and echo to its own address. It can make the traffic pass through itself,
+but it cannot read or change the content; it can only drop or delay it (Chapter 2).
 
 ---
 
@@ -1829,10 +1871,11 @@ interval for the reason above.
  - 20 (outer IPv4 header)
  -  8 (outer UDP header)
  - 20 (tunnel header)
-= 1452 bytes = MAX_INNER
+ - 16 (tag, 4.6)
+= 1436 bytes = MAX_INNER
 ```
 
-The virtual adapter MTU default is **1400**. It leaves 52 bytes of headroom below `MAX_INNER`, so it survives the outer path MTU falling to 1448.
+The virtual adapter MTU default is **1400**. It leaves 36 bytes of headroom below `MAX_INNER`, so it survives the outer path MTU falling to 1464.
 
 **The DF bit is not set on outer UDP packets.** On Windows `IP_DONTFRAGMENT` defaults to off for UDP, so
 simply do not turn it on.
@@ -1841,7 +1884,7 @@ simply do not turn it on.
 > small packets get through and large ones vanish. Inner TCP falls into a retransmission black hole.
 > Login works but world loading stalls: that is the classic symptom.
 
-Full PMTU discovery is outside v1 scope. **The default 1400 is a fixed value confirmed by measurement.**
+Full PMTU discovery is outside v2 scope. **The default 1400 is a fixed value confirmed by measurement.**
 That measurement and the paths this value cannot cover go in [`experiments.md`](experiments.md).
 
 ---
@@ -1917,9 +1960,10 @@ Contracts).**
      guaranteed
 5. Only candidates that passed the rules of 10.1 Candidate Collection and Hygiene are stored and forwarded
 6. Each peer's virtual IP is told to the other (needed for the `virtual_ip` check of 5.1 `HELLO`)
-7. `peer_id` is drawn as **32 bits from a CSPRNG**. Uniqueness alone would let sequential assignment satisfy the contract, but then the "guess" in "knows or guesses" of Chapter 2 becomes trivial
+7. `peer_id` is drawn as **32 bits from a CSPRNG**. Uniqueness alone would let sequential assignment satisfy the contract, but then guessing the session identifiers from off the path becomes trivial
+8. Deliver the public key each peer registered unchanged, telling the other side when that pair is ready (4.6). Check the format only and make no judgment
 
-If any of these 7 contracts breaks, the tunnel protocol does not hold.
+If any of these 8 contracts breaks, the tunnel protocol does not hold. Contract 8 rests on the assumption of trusting the server (Chapter 2).
 
 **Reclaiming a virtual IP slot is not in this list.** Reclaiming finishes inside the control plane
 and never appears on the wire. A new peer does receive a reclaimed address, though, so the contract
@@ -1934,17 +1978,19 @@ this list gathers the rules that are easy to miss or get wrong. When what is imp
 [`roadmap.md`](roadmap.md).
 
 - Every constant in Chapter 3
+- 4.6 Keys and Sealing. A key pair per join, rejection of low-order points and equal public keys, per-direction pair keys, header nonce and AAD, sealing of every type. Checked with RFC test vectors
+- 4.4 `sequence` does not wrap. After `0xFFFFFFFF` nothing is sent, `tx_drop_seq_exhausted`
 - Field-by-field header serialization/deserialization + round-trip test
 - `SO_EXCLUSIVEADDRUSE`, no `SO_REUSEADDR`, `SIO_UDP_CONNRESET` off, no `connect()` call
 - `INADDR_ANY` + port 0 bind, actual port confirmed with `getsockname`, `SO_RCVBUF` set and applied value confirmed (Chapter 6)
 - Exclusive socket ownership by a single receive loop
 - Chapter 7 source hygiene (before classification, `drop_bad_source`) and classification (by top two bits, magic at the validation step)
-- The 8 common checks of 8.1 with dedicated counters
+- The 9 common checks of 8.1 with dedicated counters. The check 8 tag check comes before the check 9 retired list
 - 8.2 epoch/source rules (especially epoch pinning by a nonce-valid `HELLO_ACK`)
 - The `virtual_ip` check of 8.2 Epoch and Source Checks (`drop_vip_mismatch`). **Before the epoch decision** (5.1, 5.2)
 - 4.5 duplicate suppression algorithm (`highest` + `position` + 64-bit bitmap), before side effects. `position` starts at `REPLAY_WINDOW`
 - `seq == highest` checked first, `if/else if/else` mutually exclusive branches, `shift == 64` handling, every bit operation in `uint64_t`
-- The `a != b` condition of `is_newer`
+- `is_newer` is a plain magnitude comparison that does not assume wrapping (`a > b`). `a == b` is false
 - Per-session-attempt `session_epoch`, CSPRNG and 0 avoidance, 2-minute retired list and the `MAX_RETIRED_EPOCHS` cap. **What goes on the retired list is the peer's epoch** (4.3)
 - CSPRNG nonce, fixed per attempt, 2-minute retired list. Probe nonces in a separate table
 - 10.1 local candidate decision, order and cap of the registered list, own-subnet set (input to the Chapter 7 decision and received candidate hygiene), every candidate hygiene rule. Run every row of that section's three case tables
@@ -1967,7 +2013,7 @@ this list gathers the rules that are easy to miss or get wrong. When what is imp
 - 5.5 `PING`/`PONG` `ping_id` matching and RTT measurement
 - `pending_pings` cap and cleanup
 - Chapter 13 STUN scope
-- 5.4 `DATA` type, 8.4 inner validation (checks 9~15), all of 8.5 transmit-side validation
+- 5.4 `DATA` type, 8.4 inner validation (checks 10~16), all of 8.5 transmit-side validation
 - The 8.5 routing table. Fixed array of 11 slots, two-step lookup, every row of the case table
 - `ROSTER` send/receive of 5.7. Direction, structure, `generation`, reserved-bit, and name checks with the four dedicated counters
 - The three `ROSTER` send triggers of 5.7 (immediately on change, twice at 5 seconds, 15-second period)

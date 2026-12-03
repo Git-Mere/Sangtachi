@@ -419,6 +419,8 @@ Wintun 문서는 부하가 높을 때 `ERROR_NO_MORE_ITEMS`에서 잠시 스핀�
 
 - 세션 상태 머신, `session_epoch`, 송신 `sequence`, 재생 방지 비트맵, `peer_endpoint`,
   마지막 수신 시각, 후보 목록, `pending_pings`, 라우팅 표, 모든 폐기 카운터
+- **참가의 키 쌍과 세션의 쌍 키** ([`protocol.md`](protocol.md) 4.6 키와 봉인). 봉인은 세션의 송신에서, 열기는 8.1 공통
+  검사 8번에서 `[loop]` 가 한다. `[control]` 이 보내는 요청 본문에는 공개키만 들어간다
 - **로컬 기록 파일의 핸들과 쓰기** ([`architecture.md`](architecture.md) 9장 텔레메트리와 기록)
 - **로컬 후보와 자기 서브넷 집합** ([`protocol.md`](protocol.md) 10.1 후보 수집과 위생). `[loop]` 가
   `register_candidate` 를 보내기 직전에 인터페이스를 읽어 만든다. 그 집합을 쓰는 두 곳(7장 출발지

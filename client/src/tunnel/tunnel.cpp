@@ -3,6 +3,7 @@
 #include "sangtachi/log.hpp"
 #include "sangtachi/protocol_constants.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -168,6 +169,11 @@ peer::Session* Tunnel::create_session(const NewSession& request) {
 
     // 뽑기가 등록 뒤인 것은 새 nonce 가 방금 등록한 nonce 와 겹치지 않게 하려는 것이다 (5.1).
     // 실패하면 시도가 시작되지 않았으므로 남긴 종료 세션을 지우지 않는다 (5.6 보존은 그대로다).
+    // 4.6 키. 뽑기보다 먼저 본다. 실패하면 시도가 시작되지 않는다.
+    const auto keys = derive_pair_keys(request.local_key, request.peer_public_key);
+    if (!keys) {
+        return nullptr;
+    }
     const auto epoch = peer::generate_session_epoch(deps_.random);
     if (!epoch) {
         return nullptr;
@@ -191,6 +197,7 @@ peer::Session* Tunnel::create_session(const NewSession& request) {
     config.peer_name = is_valid_name(request.peer_name) ? request.peer_name : std::string("-");
     config.local_epoch = *epoch;
     config.attempt_nonce = *nonce;
+    config.keys = *keys;
 
     peer::SessionIo io;
     io.send = deps_.send;
@@ -279,7 +286,14 @@ void Tunnel::on_datagram(const network::Endpoint& from, std::span<const std::byt
     peer::Session& session = *it->second.session;
     // architecture.md 9장 세션 바이트. 검사 7번을 지나 이 세션으로 정해진 데이터그램이다.
     session.meter().add_in(datagram.size());
-    // 8.1 검사 8. 8.2 의 epoch 비교보다 먼저다 (roadmap.md Phase 4 재협상 뒤 지연 패킷).
+    // 8.1 검사 8. 그 세션의 쌍 키로 연다. 여기부터의 판정은 전부 인증된 바이트 위에서 돈다 (4.6).
+    std::array<std::byte, protocol::kMaxInner> plain{};
+    const auto opened = open_packet(datagram, session.receive_key(), plain);
+    if (!opened) {
+        session.counters().increment(Counter::DropBadTag);
+        return;
+    }
+    // 8.1 검사 9. 8.2 의 epoch 비교보다 먼저다 (roadmap.md Phase 4 재협상 뒤 지연 패킷).
     if (retired_.contains(common.header.session_epoch, t)) {
         session.counters().increment(Counter::DropRetiredEpoch);
         return;
@@ -289,7 +303,8 @@ void Tunnel::on_datagram(const network::Endpoint& from, std::span<const std::byt
         session.counters().increment(Counter::DropTerminalState);
         return;
     }
-    (void)session.receive(peer::RxPacket{common.header, common.payload, from}, t);
+    (void)session.receive(
+        peer::RxPacket{common.header, std::span<const std::byte>(plain.data(), *opened), from}, t);
     enforce_retention_cap();
 }
 

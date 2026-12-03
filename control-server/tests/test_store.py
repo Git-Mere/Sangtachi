@@ -43,6 +43,7 @@ NAME_H, NAME_P, NAME_Q = "Hostie", "PlayerP", "PlayerQ"           # 2.7. 등록�
 KEY_H, KEY_P, KEY_Q = "hostie", "playerp", "playerq"              # 6.3 NAME#<이름 키>. ASCII 소문자
 CAND = [{"ip": "203.0.113.7", "port": 51000, "kind": "reflexive"}]
 CAND2 = [{"ip": "192.168.0.10", "port": 40000, "kind": "local"}, {"ip": "203.0.113.9", "port": 1, "kind": "reflexive"}]
+PUB_P, PUB_P2 = "ab" * 32, "cd" * 32     # 4.4 public_key. 형식만 맞는 값
 OMIT = object()
 
 # ---------------------------------------------------------------- 시드 항목 (6.3 항목 표의 모양)
@@ -124,8 +125,8 @@ def join(vip=VIP_P, pid=P, nonce=NON_P, now=NOW, name=NAME_P):
                               now_ms=now, expires_at_ms=EXP, name=name))
 
 
-def register(pid=P, token=TOK_P, cands=CAND2):
-    return ("register_candidates", dict(room_id=R, peer_id=pid, peer_token=token, candidates=cands))
+def register(pid=P, token=TOK_P, cands=CAND2, key=PUB_P2):
+    return ("register_candidates", dict(room_id=R, peer_id=pid, peer_token=token, candidates=cands, public_key=key))
 
 
 def release(pid=P, vip=VIP_P, names=(KEY_P,)):
@@ -178,7 +179,8 @@ WRITES = [
      "note": "`ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = "
              ":false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 "
              "`PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표"},
-    {"id": "register-candidate", "op": "`register_candidate`", "write": "`PEER#` update: `candidates = :list`",
+    {"id": "register-candidate", "op": "`register_candidate`",
+     "write": "`PEER#` update: `candidates = :list`, `public_key = :key`",
      "note": "`attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 "
              "경우다(4.6 서버 회수)"},
     {"id": "host-report-release", "op": "`host_report` 회수",
@@ -281,12 +283,16 @@ WRITE_CASES = [
      "attrs": {K_NON_P: {"peer_id": Q}}, "note": "같은 nonce 가 먼저 성립했다"},
     # register_candidate
     {"id": "register-ok", "row": "register-candidate", "side": "pass",
-     "seed": [room_item(), p_item(candidates=CAND)], "call": register(), "expect": True,
-     "present": [K_PEER_P], "absent": [], "attrs": {K_PEER_P: {"candidates": CAND2}},
-     "note": "통째로 교체한다. 추가가 아니다 (4.4)"},
+     "seed": [room_item(), p_item(candidates=CAND, public_key=PUB_P)], "call": register(), "expect": True,
+     "present": [K_PEER_P], "absent": [], "attrs": {K_PEER_P: {"candidates": CAND2, "public_key": PUB_P2}},
+     "note": "후보와 공개 키를 한 update 로 통째로 교체한다. 추가가 아니다 (4.4)"},
+    {"id": "register-first-key", "row": "register-candidate", "side": "pass",
+     "seed": [room_item(), p_item()], "call": register(), "expect": True,
+     "present": [K_PEER_P], "absent": [], "attrs": {K_PEER_P: {"candidates": CAND2, "public_key": PUB_P2}},
+     "note": "첫 등록. joined 피어에는 두 속성이 다 없다. 같은 update 가 둘 다 만든다"},
     {"id": "register-wrong-token", "row": "register-candidate", "side": "fail",
-     "seed": [room_item(), p_item(candidates=CAND)], "call": register(token=TOK_Q), "expect": False,
-     "present": [], "absent": [], "attrs": {K_PEER_P: {"candidates": CAND}},
+     "seed": [room_item(), p_item(candidates=CAND, public_key=PUB_P)], "call": register(token=TOK_Q), "expect": False,
+     "present": [], "absent": [], "attrs": {K_PEER_P: {"candidates": CAND, "public_key": PUB_P}},
      "note": "읽은 뒤 토큰이 바뀐 것과 같다. 쓰지 않는다"},
     {"id": "register-peer-gone", "row": "register-candidate", "side": "fail", "seed": [room_item()],
      "call": register(), "expect": False, "present": [], "absent": [K_PEER_P], "attrs": {},
@@ -644,7 +650,7 @@ class Spy:
         return wrapped
 
 
-FULL_ROOM = [room_item(), host_item(candidates=CAND), p_item(candidates=CAND), vip_item(VIP_H, H),
+FULL_ROOM = [room_item(), host_item(candidates=CAND), p_item(candidates=CAND, public_key=PUB_P), vip_item(VIP_H, H),
              vip_item(VIP_P, P), name_item(KEY_H, H), name_item(KEY_P, P), pair_item(H, P), nonce_item(NON_H, H),
              nonce_item(NON_P, P)]
 
@@ -676,7 +682,9 @@ def test_read_shapes(store):
     assert view.room["expires_at_ms"] == EXP
     assert set(view.peers) == {H, P}
     assert view.peers[P] == {"peer_id": P, "peer_token": TOK_P, "virtual_ip": VIP_P, "name": NAME_P,
-                             "client_nonce": NON_P, "joined_at_ms": NOW - 1000, "ttl": EXP_TTL, "candidates": CAND}
+                             "client_nonce": NON_P, "joined_at_ms": NOW - 1000, "ttl": EXP_TTL, "candidates": CAND,
+                             "public_key": PUB_P}
+    assert view.peers[H]["public_key"] is None   # 6.3 예외 1 과 같다. 등록 전에는 속성이 없다
     assert view.vips == {VIP_H: H, VIP_P: P}
     assert view.names == {KEY_H: H, KEY_P: P}
     assert view.pairs == {f"PAIR#{H}-{P}": {"ready_at_wall_ms": NOW - 500, "ready_at_mono_ns": 123,
@@ -741,6 +749,14 @@ CONVERT_CASES = [
      "read": "query", "expect": INTERNAL, "note": "kind 가 없다"},
     {"id": "candidate-kind-number", "seed": [room_item(), p_item(candidates=[dict(CAND[0], kind=1)])],
      "read": "query", "expect": INTERNAL, "note": "kind 는 문자열이다"},
+    {"id": "public-key-absent-none", "seed": [room_item(), p_item()], "read": "query", "expect": "ok",
+     "note": "public_key 도 후보와 같다. 등록 전 피어(5.3 joined)는 속성이 없다. None 이다"},
+    {"id": "public-key-str", "seed": [room_item(), p_item(candidates=CAND, public_key=PUB_P)], "read": "query",
+     "expect": "ok", "note": "public_key 는 문자열 그대로 넘어온다"},
+    {"id": "public-key-number", "seed": [room_item(), p_item(candidates=CAND, public_key=5)], "read": "query",
+     "expect": INTERNAL, "note": "public_key 는 문자열이다. 있는데 형이 다르면 판정 불가다"},
+    {"id": "public-key-null", "seed": [room_item(), p_item(candidates=CAND, public_key=None)], "read": "query",
+     "expect": INTERNAL, "note": "NULL 형은 없음이 아니다. 없음(None)으로 바꿔 읽지 않는다"},
     {"id": "candidates-not-list", "seed": [room_item(), p_item(candidates="x")], "read": "query",
      "expect": INTERNAL, "note": "서버 회수 밖에서는 internal"},
     {"id": "peer-attr-missing", "seed": [room_item(), p_item(virtual_ip=OMIT)], "read": "query",
@@ -772,6 +788,9 @@ CONVERT_CASES = [
      "expect": "unreadable", "verdict": (SKIP, "joined_at_unreadable"), "note": "형이 다르다"},
     {"id": "lenient-peer-id-missing", "seed": [room_item(), p_item(peer_id=OMIT)], "read": "lenient",
      "expect": "unreadable", "verdict": (SKIP, "peer_id_unreadable"), "note": "호스트인지 알 수 없다"},
+    {"id": "lenient-public-key-number", "seed": [room_item(), p_item(candidates=CAND, public_key=5, joined=NOW - G)],
+     "read": "lenient", "expect": "unreadable", "verdict": (KEEP, None),
+     "note": "public_key 를 읽지 못해도 회수 판정은 후보로 한다. 등록한 피어는 지우지 않는다"},
     {"id": "lenient-name-missing-reclaimable", "seed": [room_item(), p_item(name=OMIT, joined=NOW - G)],
      "read": "lenient", "expect": "unreadable", "verdict": (RECLAIM, None),
      "note": "name 은 회수 판정에 쓰지 않는다. 지울 NAME# 는 peer_id 로 찾는다 (4.6)"},
@@ -810,7 +829,8 @@ def test_convert(store, case):
         peer = got.peers[P]
         assert all(type(peer[k]) is int for k in ("peer_id", "joined_at_ms", "ttl"))
         assert all(type(c["port"]) is int for c in peer["candidates"])
-        assert peer["candidates"] == (CAND if case["id"] == "candidate-port-int" else [])
+        assert peer["candidates"] == (CAND if case["id"] in ("candidate-port-int", "public-key-str") else [])
+        assert peer["public_key"] == (PUB_P if case["id"] == "public-key-str" else None)
         return
     # unreadable
     assert set(got.peers) == {H}

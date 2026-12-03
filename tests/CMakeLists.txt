@@ -53,6 +53,7 @@ if(WIN32)
         platform/stdout_test.cpp
         platform/tcp_test.cpp
         platform/wait_test.cpp
+        tunnel/crypto_test.cpp
         tunnel/packet_test.cpp
         tunnel/replay_test.cpp
         tunnel/data_sender_test.cpp

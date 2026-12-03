@@ -67,11 +67,15 @@ struct TunnelFixture {
     tunnel::TunnelDeps deps() {
         tunnel::TunnelDeps d;
         d.send = [this](const network::Endpoint& to, std::span<const std::byte> bytes) {
+            // 세션마다 상대는 다르지만 시험의 키 쌍은 같으므로 이쪽 send 키로 열린다 (session_fixture).
             const auto check = tunnel::check_common(bytes);
+            std::array<std::byte, protocol::kMaxInner> plain{};
+            const auto n = tunnel::open_packet(bytes, local_keys().send, plain);
             SentPacket p;
             p.to = to;
             p.header = check.header;
-            p.payload.assign(check.payload.begin(), check.payload.end());
+            p.opened = n.has_value();
+            p.payload.assign(plain.begin(), plain.begin() + static_cast<std::ptrdiff_t>(n.value_or(0)));
             sent.push_back(std::move(p));
             return send_ok;
         };
@@ -112,6 +116,8 @@ struct TunnelFixture {
         r.candidates = {kCandA, kCandB};
         r.peer_is_host = true;
         r.peer_name = "Alice";
+        r.local_key = local_key();
+        r.peer_public_key = peer_key().public_key;
         return tunnel.create_session(r);
     }
 
@@ -198,7 +204,7 @@ TEST_CASE("tunnel: inner IPv4 case table", "[tunnel][inner]") {
     const auto good = inner_ipv4(kPeerVip, kLocalVip);
     REQUIRE(inner(good) == InnerError::kNone);
     REQUIRE(inner(inner_ipv4(kPeerVip, kLocalVip, 20)) == InnerError::kNone);
-    REQUIRE(inner(inner_ipv4(kPeerVip, kLocalVip, 1452)) == InnerError::kNone);
+    REQUIRE(inner(inner_ipv4(kPeerVip, kLocalVip, 1436)) == InnerError::kNone);
 
     // 10. 버전 니블
     auto v6 = good;
@@ -266,7 +272,7 @@ TEST_CASE("tunnel: checks 1 to 6 run before the session lookup", "[tunnel]") {
     f.feed_bytes(magic);
     REQUIRE(f.count(Counter::DropMagic) == 1);
     auto version = keepalive(kPeerEpoch, 0).wire();
-    version[4] = std::byte{0x02};
+    version[4] = std::byte{0x01};  // v1 평문 패킷
     f.feed_bytes(version);
     REQUIRE(f.count(Counter::DropVersion) == 1);
     auto type = keepalive(kPeerEpoch, 0).wire();
@@ -311,6 +317,94 @@ TEST_CASE("tunnel: a retired epoch is dropped even as a HELLO", "[tunnel]") {
     REQUIRE(f.count(Counter::DropRetiredEpoch) == 0);  // 검사 7 을 지났으므로 세션의 표다
     REQUIRE(s->renegotiations() == 0);
     REQUIRE(f.sent.empty());
+}
+
+// ---------------------------------------------------------------- 8.1 검사 8, 4.6 봉인
+
+TEST_CASE("tunnel: a packet that does not open is drop_bad_tag and changes nothing", "[tunnel][crypto]") {
+    // 2장: 위조 HELLO 와 CLOSE 는 쌍 키가 없으면 만들 수 없다. 키를 모르는 쪽이 보낸 것을 흉내 내 다른 키로 봉인한다.
+    TunnelFixture f;
+    peer::Session* s = f.connect();
+    tunnel::AeadKey wrong{};
+    wrong.fill(std::byte{0x5A});
+    f.sent.clear();
+    const Counters process_before = f.counters;
+    const Counters session_before = s->counters();
+    f.now += 2000;
+    f.tunnel.on_datagram(kCandA, hello(kPeerEpoch2, 0).wire(wrong));      // 다른 epoch 의 HELLO
+    f.tunnel.on_datagram(kCandA, close_rx(kPeerEpoch, 2, 0x00).wire(wrong));
+    f.tunnel.on_datagram(kOutside, keepalive(kPeerEpoch, 3, kOutside).wire(wrong));
+    f.tunnel.on_datagram(kCandA, keepalive(kPeerEpoch, 4).wire(local_keys().send));  // 이쪽이 보낸 방향의 키
+    REQUIRE(s->counters().value(Counter::DropBadTag) == 4);
+    REQUIRE(s->state() == SessionState::kConnected);
+    REQUIRE(s->renegotiations() == 0);
+    REQUIRE(s->pinned_peer_epoch() == kPeerEpoch);
+    REQUIRE(s->probe_paths() == 0);
+    REQUIRE(f.sent.empty());
+    for (std::size_t i = 0; i < kCounterCount; ++i) {
+        const auto c = static_cast<Counter>(i);
+        REQUIRE(f.counters.value(c) == process_before.value(c));
+        if (c != Counter::DropBadTag) {
+            REQUIRE(s->counters().value(c) == session_before.value(c));
+        }
+    }
+    // 같은 번호를 맞는 키로 보내면 받는다. 위의 폐기가 수용 창을 건드리지 않았다 (8.3 보다 앞이다).
+    f.feed(keepalive(kPeerEpoch, 3));
+    REQUIRE(s->counters().value(Counter::DropDuplicate) == 0);
+    REQUIRE(s->counters().value(Counter::DropBadTag) == 4);
+}
+
+TEST_CASE("tunnel: a flipped bit anywhere is drop_bad_tag", "[tunnel][crypto]") {
+    TunnelFixture f;
+    peer::Session* s = f.connect();
+    const auto good = ping(kPeerEpoch, 2, 77).wire();
+    // 헤더 앞 여섯 바이트(magic, version, type)와 길이를 바꾸면 1~6번에서 먼저 걸린다. 그 뒤 헤더와 본문, 태그.
+    std::uint64_t expected = 0;
+    for (std::size_t i = 8; i < good.size(); ++i) {
+        auto bad = good;
+        bad[i] ^= std::byte{0x80};
+        if (i < 12) {
+            continue;  // peer_id 를 바꾸면 검사 7 이다
+        }
+        f.feed_bytes(bad);
+        ++expected;
+        REQUIRE(s->counters().value(Counter::DropBadTag) == expected);
+    }
+    REQUIRE(s->pending_pings() == 0);
+    REQUIRE(f.count(Counter::DropUnknownPeer) == 0);
+}
+
+TEST_CASE("tunnel: the tag check comes before the retired list", "[tunnel][crypto]") {
+    // 8.1 의 순서. 폐기 목록의 epoch 를 단 위조 패킷은 drop_retired_epoch 가 아니라 drop_bad_tag 다.
+    TunnelFixture f;
+    f.connect();
+    f.tunnel.retired_epochs().add(0xEEEE0001u, f.now);
+    tunnel::AeadKey wrong{};
+    f.tunnel.on_datagram(kCandA, hello(0xEEEE0001u, 9).wire(wrong));
+    REQUIRE(f.scount(Counter::DropBadTag) == 1);
+    REQUIRE(f.scount(Counter::DropRetiredEpoch) == 0);
+    f.feed(hello(0xEEEE0001u, 10));
+    REQUIRE(f.scount(Counter::DropRetiredEpoch) == 1);
+}
+
+TEST_CASE("tunnel: a session whose pair keys cannot be made is not created", "[tunnel][crypto]") {
+    TunnelFixture f;
+    tunnel::NewSession r;
+    r.local_peer_id = kLocalPeerId;
+    r.local_virtual_ip = kLocalVip;
+    r.peer_id = kPeerId;
+    r.peer_virtual_ip = kPeerVip;
+    r.candidates = {kCandA};
+    r.local_key = local_key();
+    SECTION("the peer public key is our own") {
+        r.peer_public_key = local_key().public_key;
+    }
+    SECTION("the peer public key is a low-order point") {
+        r.peer_public_key = tunnel::PublicKey{};
+    }
+    REQUIRE(f.tunnel.create_session(r) == nullptr);
+    REQUIRE(f.tunnel.session_count() == 0);
+    REQUIRE(f.tunnel.route(kPeerVip) == nullptr);
 }
 
 // ---------------------------------------------------------------- 재협상 뒤 지연 패킷 (roadmap.md 상태 머신 셋째)
@@ -615,7 +709,7 @@ TEST_CASE("tunnel: run_timers drives session timers and the terminal handler", "
 
 TEST_CASE("tunnel: session.loss through the receive entry point", "[tunnel][loop][loss]") {
     // roadmap.md Phase 5 손실 항목을 EventLoop::receive_datagram 으로 한 번에 본다. 누락, 재정렬, 첫
-    // 패킷보다 앞선 번호, 32비트 경계, 재협상 두 구간의 합이다 (protocol.md 4.5).
+    // 패킷보다 앞선 번호, 재협상 두 구간의 합이다 (protocol.md 4.5).
     const network::WsaContext wsa;
     auto opened = network::open_udp_socket();
     REQUIRE(opened.ok());
@@ -634,16 +728,16 @@ TEST_CASE("tunnel: session.loss through the receive entry point", "[tunnel][loop
     s->start_punch(f.now);
     const auto inject = [&loop](const Rx& rx) { loop.receive_datagram(rx.from, rx.wire()); };
 
-    // 첫 구간. 32비트 경계 앞에서 시작한다. baseline 은 연결 신호 0xFFFFFFF6 을 처리한 뒤의 위치다.
-    inject(hello(kPeerEpoch, 0xFFFFFFF4u));
-    inject(hello_ack(kPeerEpoch, 0xFFFFFFF5u, kCandA, kPeerVip, s->attempt_nonce()));
+    // 첫 구간. baseline 은 연결 신호 0x102 를 처리한 뒤의 위치다.
+    inject(hello(kPeerEpoch, 0x100u));
+    inject(hello_ack(kPeerEpoch, 0x101u, kCandA, kPeerVip, s->attempt_nonce()));
     REQUIRE(s->state() == SessionState::kConnected);
-    inject(keepalive(kPeerEpoch, 0xFFFFFFF6u));
-    inject(keepalive(kPeerEpoch, 0xFFFFFFF3u));  // 첫 패킷보다 앞선 번호. 세지 않는다
-    inject(keepalive(kPeerEpoch, 0xFFFFFFF8u));  // F7 이 빠졌다
-    inject(keepalive(kPeerEpoch, 0xFFFFFFFAu));
-    inject(keepalive(kPeerEpoch, 0xFFFFFFF9u));  // 재정렬
-    inject(keepalive(kPeerEpoch, 0x00000001u));  // 경계를 넘는다. FB~FF, 0 이 빠졌다
+    inject(keepalive(kPeerEpoch, 0x102u));
+    inject(keepalive(kPeerEpoch, 0x0FFu));  // 첫 패킷보다 앞선 번호. 세지 않는다
+    inject(keepalive(kPeerEpoch, 0x104u));  // 103 이 빠졌다
+    inject(keepalive(kPeerEpoch, 0x106u));
+    inject(keepalive(kPeerEpoch, 0x105u));  // 재정렬
+    inject(keepalive(kPeerEpoch, 0x10Du));  // 107~10C 가 빠졌다
     REQUIRE(s->loss() == peer::LossStats{11, 4});
 
     // 재협상 뒤 둘째 구간. baseline 은 연결 신호 seq 2 를 처리한 뒤다.
@@ -830,7 +924,8 @@ TEST_CASE("fuzz: stage 2 valid headers with random bodies through the receive en
     };
 
     std::mt19937 rng(kSeed);
-    std::uint32_t last_seq = 1;
+    // 번호는 순환하지 않으므로(4.4) 0 근처에서 뒤로 걸어 감싸 돌지 않게 높은 곳에서 시작한다.
+    std::uint32_t last_seq = 0x10000000u;
     std::vector<std::byte> datagram;
     for (std::size_t i = 0; i < kCount; ++i) {
         if (!s->active()) {
@@ -838,7 +933,7 @@ TEST_CASE("fuzz: stage 2 valid headers with random bodies through the receive en
             ++epoch;
             ++reconnects;
             s = f.connect(kPeerId, epoch);
-            last_seq = 1;
+            last_seq = 0x10000000u;
         }
         tunnel::Header h;
         h.peer_id = kPeerId;
@@ -847,23 +942,26 @@ TEST_CASE("fuzz: stage 2 valid headers with random bodies through the receive en
         h.type = (rng() % 8 != 0) ? static_cast<std::uint8_t>(1 + rng() % 8)
                                   : static_cast<std::uint8_t>(rng() & 0xFF);
         // 본문 길이는 반은 그 타입이 받는 길이, 반은 아무 길이다 (8.1 6번).
+        // 본문은 평문이다. 태그 16바이트가 뒤에 붙는다 (4.6).
         const std::size_t body = (rng() % 2 == 0)
                                      ? valid_length(h.type, rng)
-                                     : rng() % (kMaxLen - kMinLen + 1);
+                                     : rng() % (kMaxLen - kMinLen - protocol::kTagSize + 1);
         // payload_length 는 대개 실제 길이이고 가끔 아무 값이다 (8.1 5번).
-        h.payload_length = (rng() % 8 != 0) ? static_cast<std::uint16_t>(body)
+        h.payload_length = (rng() % 8 != 0) ? static_cast<std::uint16_t>(body + protocol::kTagSize)
                                             : static_cast<std::uint16_t>(rng() & 0xFFFF);
-        // sequence 는 반은 직전 근처(중복, 재정렬, 창 밖), 반은 아무 값이다 (8.3).
+        // sequence 는 반은 직전 근처(전진, 중복, 재정렬, 창 밖), 반은 그보다 작은 아무 값이다 (8.3). 번호는 순환하지
+        // 않으므로(4.4) 큰 아무 값은 창을 끝까지 밀어 그 뒤를 전부 창 밖으로 만든다. 그래서 작은 쪽만 뽑는다.
         if (rng() % 2 == 0) {
-            last_seq += static_cast<std::uint32_t>(static_cast<std::int32_t>(rng() % 80) - 70);
+            last_seq += static_cast<std::uint32_t>(static_cast<std::int32_t>(rng() % 41) - 20);
             h.sequence = last_seq;
         } else {
-            h.sequence = static_cast<std::uint32_t>(rng());
+            h.sequence = static_cast<std::uint32_t>(rng() % last_seq);
         }
         const auto header = tunnel::serialize_header(h);
         datagram.assign(header.begin(), header.end());
-        datagram.resize(protocol::kHeaderSize + body);
-        const std::span<std::byte> payload(datagram.data() + protocol::kHeaderSize, body);
+        datagram.resize(protocol::kHeaderSize + body + protocol::kTagSize);
+        std::vector<std::byte> plain(body);
+        const std::span<std::byte> payload(plain);
         if (h.type == 0x04 && body >= 20 && rng() % 2 == 0) {
             // 8.4 를 깊이 밟게 그럴듯한 내부 IPv4 를 넣고 몇 바이트를 흔든다.
             const auto inner = inner_ipv4(kPeerVip, kLocalVip, body);
@@ -873,6 +971,14 @@ TEST_CASE("fuzz: stage 2 valid headers with random bodies through the receive en
             }
         } else {
             fill_random(rng, payload);
+        }
+        // 대개 상대의 키로 봉인해 8.1 8번 뒤로 보낸다. 가끔 아무 바이트로 두어 8번에서 걸린다.
+        const std::span<std::byte> sealed(datagram.data() + protocol::kHeaderSize, body + protocol::kTagSize);
+        const std::span<const std::byte, tunnel::kAeadNonceSize> nonce(datagram.data() + 8, tunnel::kAeadNonceSize);
+        if (rng() % 8 == 0 ||
+            !tunnel::aead_seal(local_keys().receive, nonce,
+                               std::span<const std::byte>(datagram.data(), protocol::kHeaderSize), plain, sealed)) {
+            fill_random(rng, sealed);
         }
         loop.receive_datagram(kCandA, datagram);
         if (f.sent.size() > 1024) {
@@ -887,7 +993,8 @@ TEST_CASE("fuzz: stage 2 valid headers with random bodies through the receive en
     REQUIRE(f.count(Counter::DropUnknownType) > 0);
     REQUIRE(f.count(Counter::DropLength) > 0);
     REQUIRE(f.count(Counter::DropTypeLength) > 0);
-    // 8.3, 8.4, 타입별 검사까지 갔다 (세션 표).
+    // 8.1 8번에서 걸렸고, 그것을 넘어 8.3, 8.4, 타입별 검사까지 갔다 (세션 표).
+    REQUIRE(session_total.value(Counter::DropBadTag) > 0);
     REQUIRE(session_total.value(Counter::DropDuplicate) > 0);
     REQUIRE(session_total.value(Counter::DropTooOld) > 0);
     REQUIRE(session_total.value(Counter::DropInnerNotIpv4) > 0);
@@ -1104,6 +1211,8 @@ TEST_CASE("tunnel: a malformed peer name is logged as a dash", "[tunnel][counter
     r.peer_virtual_ip = kPeerVip;
     r.candidates = {kCandA};
     r.peer_name = "bad name";
+    r.local_key = local_key();
+    r.peer_public_key = peer_key().public_key;
     peer::Session* s = f.tunnel.create_session(r);
     REQUIRE(s != nullptr);
     REQUIRE(s->counter_peer().peer_name == "-");
@@ -1254,8 +1363,8 @@ TEST_CASE("tunnel: 8.5 checks run in order and count in the right table", "[tunn
 }
 
 TEST_CASE("tunnel: the Phase 5 boundary sizes", "[tunnel][route]") {
-    // roadmap.md Phase 5 경계 크기 표. 19 는 수신 쪽 drop_type_length, 20·576·1452 는 페이로드 훅에 바이트 그대로,
-    // 1453 은 송신 쪽 tx_drop_oversize 다. 왕복은 session-check 의 sizes 장면이 프로세스 둘로 본다.
+    // roadmap.md Phase 5 경계 크기 표. 19 는 수신 쪽 drop_type_length, 20·576·1436 은 페이로드 훅에 바이트 그대로,
+    // 1437 은 송신 쪽 tx_drop_oversize 다. 왕복은 session-check 의 sizes 장면이 프로세스 둘로 본다.
     TunnelFixture f(true);
     peer::Session* s = f.connect();
     std::uint32_t seq = 2;

@@ -53,7 +53,7 @@ One-sentence definition:
 When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued at the expense of the core P2P goals.
 
 - Relay fallback for peers whose direct connection fails
-- Encrypted and authenticated peer sessions
+- Encrypted and authenticated peer sessions (FR-18)
 - TLS and caller authentication for control plane calls
 - Windows installer
 - Automatic reconnection
@@ -88,6 +88,7 @@ When to start is held by [`roadmap.md`](roadmap.md) Stretch Goals. Not pursued a
 | FR-15 | The client provides five actions through a GUI: create a room under a chosen name and show the room code, join by entering a name and a room code, a member list with each member's name and connection status, on failure a sentence stating the cause (the FR-13 per-stage code stays only in the records and is not shown on screen), and quit by closing the window. Apart from the FR-17 admission-control screen, any other screen is out of scope. |
 | FR-16 | A peer that creates or joins a room chooses a display name. The name is unique within the room. Places a person sees (the failure line, the member list) refer to a member by this name. The name is used only for display and for commands in which a person points at a member (FR-17), not for peer identification or packet validation. A name in a command is turned into a `peer_id` when the command is received. [`control_plane.md`](control_plane.md) 2.7 `name` owns the format ([ADR 0015](decisions/0015-refer-to-members-by-display-name.md)). |
 | FR-17 | The host accepts or rejects join requests. Before acceptance the participant does not receive the host's candidates. A request not answered within the approval window is treated as rejected. The host can lock the room, and no new join enters a locked room. The Windows GUI and the console provide the same controls. [`control_plane.md`](control_plane.md) 4.6 `host_report` owns the rules and [`protocol.md`](protocol.md) Chapter 11 Timers owns the approval window ([ADR 0043](decisions/0043-room-admission-control.md)). This is a stretch goal. |
+| FR-18 | Every tunnel packet is sealed with authenticated encryption. A packet made by a side without the pair keys is not accepted. A key pair is made fresh for each join, and public keys are exchanged through the control plane. [`protocol.md`](protocol.md) 4.6 Keys and Sealing and 8.1 Common Checks own the rules, and Chapter 2 Security Model of that document owns the remaining limits ([ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md)). This is a stretch goal. |
 
 **The tunnel carries the FR-15 connection status.** The host sends the room roster and each
 member's name and connection status to every player as a `ROSTER` ([`protocol.md`](protocol.md) 5.7). The

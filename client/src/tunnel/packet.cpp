@@ -151,9 +151,9 @@ bool payload_length_ok(PacketType type, std::size_t length) noexcept {
 CommonCheck check_common(std::span<const std::byte> datagram) noexcept {
     CommonCheck result;
 
-    // 1. 길이 >= HEADER_SIZE. 이것이 아래의 모든 읽기를 버퍼 안에 둔다.
+    // 1. 길이 >= HEADER_SIZE + TAG_SIZE. 이것이 아래의 모든 읽기를 버퍼 안에 두고 6번의 뺄셈을 지킨다.
     const auto header = deserialize_header(datagram);
-    if (!header) {
+    if (!header || datagram.size() < protocol::kHeaderSize + protocol::kTagSize) {
         result.error = PacketError::kShort;
         return result;
     }
@@ -176,8 +176,8 @@ CommonCheck check_common(std::span<const std::byte> datagram) noexcept {
         result.error = PacketError::kLength;
         return result;
     }
-    // 6. 타입별 길이.
-    if (!payload_length_ok(static_cast<PacketType>(header->type), actual)) {
+    // 6. 타입별 평문 길이. 1번이 태그 자리를 보장했다.
+    if (!payload_length_ok(static_cast<PacketType>(header->type), actual - protocol::kTagSize)) {
         result.error = PacketError::kTypeLength;
         return result;
     }
@@ -185,34 +185,6 @@ CommonCheck check_common(std::span<const std::byte> datagram) noexcept {
     result.header = *header;
     result.payload = datagram.subspan(protocol::kHeaderSize);
     return result;
-}
-
-std::size_t build_packet(PacketType type, const HeaderFields& fields,
-                         std::span<const std::byte> payload, std::span<std::byte> out) noexcept {
-    if (!payload_length_ok(type, payload.size())) {
-        return 0;
-    }
-    const std::size_t total = protocol::kHeaderSize + payload.size();
-    if (out.size() < total) {
-        return 0;
-    }
-
-    Header header;
-    header.type = static_cast<std::uint8_t>(type);
-    // payload_length_ok 가 최대 1452 로 묶었으므로 16비트에 들어간다.
-    header.payload_length = static_cast<std::uint16_t>(payload.size());
-    header.peer_id = fields.peer_id;
-    header.session_epoch = fields.session_epoch;
-    header.sequence = fields.sequence;
-
-    const auto head = serialize_header(header);
-    for (std::size_t i = 0; i < head.size(); ++i) {
-        out[i] = head[i];
-    }
-    for (std::size_t i = 0; i < payload.size(); ++i) {
-        out[protocol::kHeaderSize + i] = payload[i];
-    }
-    return total;
 }
 
 // --- 5.1 HELLO, 5.2 HELLO_ACK ---

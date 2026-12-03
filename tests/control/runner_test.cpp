@@ -136,6 +136,7 @@ struct Rig {
                 StunServer{"stun" + std::to_string(i), Endpoint(0xCB007100u + static_cast<std::uint32_t>(i), 3478)});
         }
         deps.nonce = [] { return std::optional<ClientNonce>(fixed_nonce()); };
+        deps.keys = [] { return std::optional<sangtachi::tunnel::KeyPair>(sangtachi::testing::local_key()); };
         deps.name = std::string(kName);
         deps.submit = [this](ControlRequest r) {
             if (queue_full) {
@@ -424,7 +425,7 @@ TEST_CASE("control_runner: get_peers hygiene uses the own subnet set of the loop
         REQUIRE(rig.submitted.back().op == Op::kGetPeers);
         const std::string ready =
             "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.2\",\"name\":\"Host\",\"ready\":true,"
-            "\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":["
+            "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":["
             "{\"ip\":\"192.168.0.255\",\"port\":5000,\"kind\":\"local\"}]}],\"ok\":true}";
         rig.reply(Op::kGetPeers, respond(ready), rig.submitted.back().self_peer_id);
         return rig.runner->lobby().stage();
@@ -552,7 +553,7 @@ const Endpoint kHostCand(0xC6336407u, 5000);     // 198.51.100.7:5000
 
 std::string ready_reply(std::string_view vip = "10.100.0.2", std::int64_t elapsed = 0) {
     return "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"" + std::string(vip) +
-           "\",\"name\":\"Host\",\"ready\":true,\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":" +
+           "\",\"name\":\"Host\",\"ready\":true,\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":" +
            std::to_string(elapsed) +
            ",\"candidates\":[{\"ip\":\"198.51.100.7\",\"port\":5000,\"kind\":\"reflexive\"}]}],\"ok\":true}";
 }
@@ -826,7 +827,7 @@ TEST_CASE("control_runner: a host opens a session per ready pair with the first-
     const std::string ready =
         "{\"expires_in_s\":120,\"released\":[],\"confirmed\":[9],\"peers\":[{\"peer_id\":9,"
         "\"virtual_ip\":\"10.100.0.2\",\"name\":\"Bob\",\"ready\":true,\"punch_delay_ms\":1000,"
-        "\"elapsed_since_ready_ms\":1000,\"candidates\":[{\"ip\":\"198.51.100.9\",\"port\":6000,"
+        "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"elapsed_since_ready_ms\":1000,\"candidates\":[{\"ip\":\"198.51.100.9\",\"port\":6000,"
         "\"kind\":\"reflexive\"}]}],\"ok\":true}";
     rig.reply(Op::kHostReport, respond(ready), 123);
     sangtachi::peer::Session* s = rig.tunnel->find(9);
@@ -913,10 +914,12 @@ TEST_CASE("control_runner: the end line carries the last RTT sample and the esta
     std::optional<std::uint64_t> ping_id;
     for (const auto& sent : rig.tunnel_sent) {
         const auto check = sangtachi::tunnel::check_common(sent.bytes);
-        if (check.ok() && check.header.type == static_cast<std::uint8_t>(sangtachi::tunnel::PacketType::kPing)) {
+        std::array<std::byte, sangtachi::protocol::kMaxInner> plain{};
+        const auto n = sangtachi::tunnel::open_packet(sent.bytes, local_keys().send, plain);
+        if (check.ok() && n && check.header.type == static_cast<std::uint8_t>(sangtachi::tunnel::PacketType::kPing)) {
             std::uint64_t id = 0;
-            for (const std::byte b : check.payload) {
-                id = (id << 8) | std::to_integer<std::uint64_t>(b);
+            for (std::size_t i = 0; i < *n; ++i) {
+                id = (id << 8) | std::to_integer<std::uint64_t>(plain[i]);
             }
             ping_id = id;
         }

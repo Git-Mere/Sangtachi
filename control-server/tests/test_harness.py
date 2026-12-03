@@ -866,47 +866,61 @@ def test_table_cleanup_treats_a_missing_table_as_clean(captured):
 
 # ---------------------------------------------------------------- 가짜 피어: 바이트 (protocol.md 4.1, 5.1, 5.2, 5.6)
 
+# 가짜 피어(SELF)와 상대(REMOTE)의 고정 키 쌍. 상대가 보내는 것은 REMOTE_SEND 로 봉인하고, 가짜 피어가 보낸 것은
+# REMOTE_RECV 로 연다.
+SELF_SECRET, REMOTE_SECRET = bytes([1]) * 32, bytes([2]) * 32
+SELF_PUBLIC, REMOTE_PUBLIC = H.tunnel_crypto.public_key(SELF_SECRET), H.tunnel_crypto.public_key(REMOTE_SECRET)
+REMOTE_SEND, REMOTE_RECV = H.tunnel_crypto.pair_keys(REMOTE_SECRET, REMOTE_PUBLIC, SELF_PUBLIC)
+
+
+def _pkt(ptype, peer_id, epoch, seq, payload=b"", key=REMOTE_SEND):
+    return H.encode_packet(ptype, peer_id, epoch, seq, payload, key)
+
+
 def test_header_bytes_follow_the_wire_layout():
-    data = H.encode_packet(H.HELLO, 0x01020304, 0xA1B2C3D4, 0x0000_0105, bytes(range(16)) + bytes([10, 100, 0, 2]))
+    data = _pkt(H.HELLO, 0x01020304, 0xA1B2C3D4, 0x0000_0105, bytes(range(16)) + bytes([10, 100, 0, 2]))
     assert data[0:4] == bytes([0x53, 0x41, 0x4E, 0x47])        # magic "SANG"
-    assert data[4] == 0x01                                       # version
+    assert data[4] == 0x02                                       # version
     assert data[5] == 0x01                                       # type HELLO
-    assert data[6:8] == bytes([0x00, 0x14])                      # payload_length 20, big-endian
+    assert data[6:8] == bytes([0x00, 0x24])                      # payload_length 20 + 태그 16, big-endian
     assert data[8:12] == bytes([0x01, 0x02, 0x03, 0x04])         # peer_id big-endian
     assert data[12:16] == bytes([0xA1, 0xB2, 0xC3, 0xD4])        # session_epoch
     assert data[16:20] == bytes([0x00, 0x00, 0x01, 0x05])        # sequence
-    assert data[20:36] == bytes(range(16))                       # nonce
-    assert data[36:40] == bytes([10, 100, 0, 2])                 # virtual_ip big-endian
-    assert len(data) == 40
+    assert len(data) == 56
+    # 평문은 nonce 와 virtual_ip(big-endian). nonce 는 헤더 [8:20], AAD 는 헤더 전체다.
+    assert H.tunnel_crypto.aead_open(REMOTE_SEND, data[8:20], data[:20], data[20:]) == bytes(range(16)) + bytes(
+        [10, 100, 0, 2])
 
 
 def test_close_is_one_reason_byte():
-    data = H.encode_packet(H.CLOSE, 7, 9, 1, b"\x03")
-    assert data.hex() == "53414e47" "01" "07" "0001" "00000007" "00000009" "00000001" "03"
+    data = _pkt(H.CLOSE, 7, 9, 1, b"\x03")
+    assert data[:20].hex() == "53414e47" "02" "07" "0011" "00000007" "00000009" "00000001"
+    assert len(data) == 37 and H.tunnel_crypto.open_packet(REMOTE_SEND, data) == b"\x03"
 
 
 def _hello(peer_id=0x2A, epoch=0x55, seq=0, nonce=b"N" * 16, vip="10.100.0.1"):
     import ipaddress
 
-    return H.encode_packet(H.HELLO, peer_id, epoch, seq, nonce + ipaddress.IPv4Address(vip).packed)
+    return _pkt(H.HELLO, peer_id, epoch, seq, nonce + ipaddress.IPv4Address(vip).packed)
 
 
 DECODE_CASES = [
     # (데이터그램, 기대: None 이면 통과, 아니면 걸린 검사)
     (_hello(), None),
-    (_hello()[:19], "short"),
+    (_hello()[:35], "short"),                                         # 헤더와 태그보다 짧다
     (b"SANH" + _hello()[4:], "magic"),
-    (_hello()[:4] + b"\x02" + _hello()[5:], "version"),
+    (_hello()[:4] + b"\x01" + _hello()[5:], "version"),               # v1 은 받지 않는다
     (_hello()[:5] + b"\x09" + _hello()[6:], "unknown_type"),
     (_hello()[:5] + b"\x00" + _hello()[6:], "unknown_type"),
     (_hello() + b"\x00", "length"),                                   # payload_length 와 실제 길이가 다르다
-    (H.encode_packet(H.HELLO, 1, 1, 0, bytes(19)), "type_length"),   # HELLO 는 정확히 20
-    (H.encode_packet(H.CLOSE, 1, 1, 0, b""), "type_length"),          # CLOSE 는 1
-    (H.encode_packet(0x03, 1, 1, 0), None),                           # KEEPALIVE 0
-    (H.encode_packet(0x04, 1, 1, 0, bytes(1452)), None),              # DATA 상한
-    (H.encode_packet(0x04, 1, 1, 0, bytes(19)), "type_length"),       # DATA 하한 아래
-    (H.encode_packet(0x08, 1, 1, 0, bytes(265)), None),               # ROSTER 상한
-    (H.encode_packet(0x08, 1, 1, 0, bytes(266)), "type_length"),      # ROSTER 상한 위
+    (_pkt(H.HELLO, 1, 1, 0, bytes(19)), "type_length"),               # HELLO 평문은 정확히 20
+    (_pkt(H.CLOSE, 1, 1, 0, b""), "type_length"),                     # CLOSE 평문은 1
+    (_pkt(0x03, 1, 1, 0), None),                                      # KEEPALIVE 평문 0. 36바이트
+    (_pkt(0x04, 1, 1, 0, bytes(1436)), None),                         # DATA 상한. 1472바이트
+    (_pkt(0x04, 1, 1, 0, bytes(1437)), "type_length"),                # DATA 상한 위
+    (_pkt(0x04, 1, 1, 0, bytes(19)), "type_length"),                  # DATA 하한 아래
+    (_pkt(0x08, 1, 1, 0, bytes(265)), None),                          # ROSTER 상한
+    (_pkt(0x08, 1, 1, 0, bytes(266)), "type_length"),                 # ROSTER 상한 위
 ]
 
 
@@ -930,19 +944,34 @@ SELF_ID, SELF_VIP, REMOTE_ID = 0x0BADF00D, "10.100.0.3", 0x2A
 SRC = ("10.0.0.49", 50000)
 
 
+REMOTE_IDS = (REMOTE_ID, REMOTE_ID + 1, 1, 2)   # 시험이 쓰는 상대. 모두 REMOTE 의 키 쌍이다
+
+
 def _peer(mode, role="player", draws=(0x11111111,), nonce=b"m" * 16):
     seq = iter(draws)
-    return H.FakePeer("Fake", role, mode, SELF_ID, SELF_VIP, 40000, randbits=lambda n: next(seq),
-                      token_bytes=lambda n: nonce)
+    p = H.FakePeer("Fake", role, mode, SELF_ID, SELF_VIP, 40000, SELF_SECRET, randbits=lambda n: next(seq),
+                   token_bytes=lambda n: nonce)
+    for remote in REMOTE_IDS:
+        p.learn_key(remote, REMOTE_PUBLIC.hex())
+    return p
+
+
+def _open(data):
+    """공통 검사를 통과하고 상대의 받는 키로 열려야 한다. 평문을 실은 헤더 사전."""
+    hdr, why = H.decode_packet(data)
+    assert why == ""
+    hdr["payload"] = H.tunnel_crypto.open_packet(REMOTE_RECV, data)
+    assert hdr["payload"] is not None
+    return hdr
 
 
 def _decoded(out, via=0):
-    """(타입, 헤더, 목적지) 목록. 바이트가 공통 검사를 통과해야 하고 출발지가 via 여야 한다."""
+    """(타입, 헤더, 목적지) 목록. 출발지가 via 여야 한다."""
     rows = []
-    for kind, data, dest, source in out:
+    for kind, data, dest, source, _ in out:
         assert source == via
-        hdr, why = H.decode_packet(data)
-        assert why == "" and H.TYPE_NAMES[hdr["type"]] == kind
+        hdr = _open(data)
+        assert H.TYPE_NAMES[hdr["type"]] == kind
         rows.append((kind, hdr, dest))
     return rows
 
@@ -993,7 +1022,7 @@ def test_hello_only_resends_every_200ms_with_the_same_nonce_until_close(captured
     assert [k for k, _, _ in again] == ["HELLO"] and again[0][1]["seq"] == 1
     assert again[0][1]["payload"] == first[0][1]["payload"] and again[0][1]["epoch"] == first[0][1]["epoch"]
     assert p.due(10.3) == [] and len(p.due(10.4)) == 1
-    close = H.encode_packet(H.CLOSE, REMOTE_ID, 0x55, 5, b"\x03")
+    close = _pkt(H.CLOSE, REMOTE_ID, 0x55, 5, b"\x03")
     assert p.receive(close, SRC, 10.5) == []
     assert p.due(11.0) == []
     assert any("type=CLOSE" in line and "reason=3" in line for line in captured)
@@ -1002,7 +1031,7 @@ def test_hello_only_resends_every_200ms_with_the_same_nonce_until_close(captured
 def test_close_from_another_peer_does_not_stop_the_resend(captured):
     p = _peer("hello_only")
     p.receive(_hello(), SRC, 0)
-    p.receive(H.encode_packet(H.CLOSE, REMOTE_ID + 1, 1, 0, b"\x03"), SRC, 0.1)
+    p.receive(_pkt(H.CLOSE, REMOTE_ID + 1, 1, 0, b"\x03"), SRC, 0.1)
     assert len(p.due(0.2)) == 1
 
 
@@ -1019,26 +1048,73 @@ def test_zero_epoch_is_drawn_again(captured):
     assert _decoded(p.receive(_hello(), SRC, 0))[0][1]["epoch"] == 7
 
 
-def test_sequence_wraps_at_32_bits(captured):
+def test_sequence_does_not_wrap(captured):
+    # protocol.md 4.4: 0xFFFFFFFF 를 쓴 뒤로는 보내지 않는다. 순환하면 같은 키 아래 nonce 가 다시 나온다.
     p = _peer("ack_only")
     p.receive(_hello(), SRC, 0)
     p.sessions[REMOTE_ID].seq = 0xFFFFFFFF
-    seqs = [_decoded(p.receive(_hello(seq=i), SRC, 0))[0][1]["seq"] for i in (1, 2)]
-    assert seqs == [0xFFFFFFFF, 0]
+    assert _decoded(p.receive(_hello(seq=1), SRC, 0))[0][1]["seq"] == 0xFFFFFFFF
+    with pytest.raises(RuntimeError):
+        p.receive(_hello(seq=2), SRC, 0)
 
 
-@pytest.mark.parametrize("data", [_hello()[:10], b"SANH" + _hello()[4:]])
-def test_a_bad_datagram_is_logged_and_not_answered(captured, data):
+def _flip(data, i):
+    bad = bytearray(data)
+    bad[i] ^= 0x01
+    return bytes(bad)
+
+
+@pytest.mark.parametrize("data,reason", [
+    (_hello()[:10], "short"),
+    (b"SANH" + _hello()[4:], "magic"),
+    (_hello(peer_id=0x77), "unknown_peer"),                 # 공개키를 모르는 상대 (8.1 7번)
+    (_flip(_hello(), 30), "bad_tag"),                       # 암호문의 비트 하나 (8번)
+    (_flip(_hello(), 19), "bad_tag"),                       # 헤더(AAD, nonce)의 sequence 비트 하나
+    (_flip(_hello(), 55), "bad_tag"),                       # 태그의 비트 하나
+    (_pkt(H.HELLO, REMOTE_ID, 0x55, 0, b"N" * 16 + bytes(4), key=REMOTE_RECV), "bad_tag"),   # 다른 방향의 키
+], ids=["short", "magic", "unknown_peer", "ciphertext", "header", "tag", "wrong_key"])
+def test_a_bad_datagram_is_logged_and_not_answered(captured, data, reason):
     p = _peer("ack_only")
     assert p.receive(data, SRC, 0) == [] and p.sessions == {}
-    assert captured[-1].startswith("HARNESS fake.drop name=Fake port=40000 reason=")
+    assert captured[-1].startswith(f"HARNESS fake.drop name=Fake port=40000 reason={reason} ")
+    assert not any(" fake.rx " in line for line in captured)
+
+
+def test_learn_key_logs_once_and_refuses_bad_keys(captured):
+    p = H.FakePeer("Fake", "player", "ack_only", SELF_ID, SELF_VIP, 40000, SELF_SECRET)
+    p.learn_key(REMOTE_ID, REMOTE_PUBLIC.hex())
+    p.learn_key(REMOTE_ID, REMOTE_PUBLIC.hex())               # 같은 키는 줄을 다시 내지 않는다
+    assert [line for line in captured if "fake.key" in line] == \
+        [f"HARNESS fake.key name=Fake port=40000 peer_id={REMOTE_ID}"]
+    assert p.keys[REMOTE_ID][1:] == (REMOTE_RECV, REMOTE_SEND)  # 상대의 받는 키가 우리의 보내는 키다
+    for remote, value, reason in [(5, REMOTE_PUBLIC.hex().upper(), "format"), (6, None, "format"),
+                                  (7, "00" * 31, "format"), (8, "00" * 32, "pair"),       # 저차 점
+                                  (9, SELF_PUBLIC.hex(), "pair")]:                       # 자기 공개키
+        p.learn_key(remote, value)
+        assert remote not in p.keys
+        assert captured[-1] == f"HARNESS fake.bad_key name=Fake peer_id={remote} reason={reason}"
+
+
+def test_a_peer_learned_later_is_answered(captured):
+    """상대의 공개키를 알기 전의 HELLO 는 버리고, 안 뒤의 HELLO 에는 답한다."""
+    p = H.FakePeer("Fake", "host", "ack_only", SELF_ID, SELF_VIP, 40000, SELF_SECRET)
+    assert p.receive(_hello(), SRC, 0) == []
+    p.learn_key(REMOTE_ID, REMOTE_PUBLIC.hex())
+    assert [k for k, _, _ in _decoded(p.receive(_hello(seq=1), SRC, 0))] == ["HELLO_ACK"]
+
+
+@pytest.mark.parametrize("mode,reason", [("close01", 1), ("close03", 3)])
+def test_a_sent_close_carries_its_reason_for_the_tx_line(captured, mode, reason):
+    """CLOSE 의 이유 바이트는 봉인되어 있다. fake.tx 줄의 reason 은 보낼 것에 같이 실린 필드에서 온다."""
+    out = _peer(mode).receive(_hello(), SRC, 0)
+    assert [(k, extra) for k, _, _, _, extra in out] == [("HELLO", {}), ("CLOSE", {"reason": reason})]
 
 
 @pytest.mark.parametrize("ptype", [0x02, 0x03, 0x05])
 def test_other_types_are_logged_and_not_answered(captured, ptype):
     payload = {0x02: bytes(20), 0x03: b"", 0x05: bytes(8)}[ptype]
     p = _peer("ack_only")
-    assert p.receive(H.encode_packet(ptype, REMOTE_ID, 1, 0, payload), SRC, 0) == []
+    assert p.receive(_pkt(ptype, REMOTE_ID, 1, 0, payload), SRC, 0) == []
     assert "type=" + H.TYPE_NAMES[ptype] in captured[-1]
 
 
@@ -1061,7 +1137,7 @@ def test_check_lan_ip(ip, ok):
 
 # ---------------------------------------------------------------- 가짜 피어: 장면 모드 (tools/phase4-capture C6~C9)
 
-ECHO_OF_OURS = H.encode_packet(H.HELLO_ACK, REMOTE_ID, 0x55, 1, b"m" * 16 + bytes([10, 100, 0, 1]))
+ECHO_OF_OURS = _pkt(H.HELLO_ACK, REMOTE_ID, 0x55, 1, b"m" * 16 + bytes([10, 100, 0, 1]))
 
 
 def _scene(mode, draws=(0x11111111, 0x22222222)):
@@ -1089,7 +1165,7 @@ def test_scene_modes_answer_every_hello_until_the_scene_opens(captured, mode):
 def test_an_echo_of_another_nonce_does_not_open_the_scene(captured, mode):
     p = _peer(mode, nonce=b"m" * 16)
     p.receive(_hello(nonce=b"A" * 16), SRC, 0.0)
-    p.receive(H.encode_packet(H.HELLO_ACK, REMOTE_ID, 0x55, 1, b"x" * 16 + bytes(4)), SRC, 0.0)
+    p.receive(_pkt(H.HELLO_ACK, REMOTE_ID, 0x55, 1, b"x" * 16 + bytes(4)), SRC, 0.0)
     assert p.due(100.0) == []
 
 
@@ -1114,7 +1190,7 @@ def test_renegotiate_sends_one_hello_with_a_new_epoch_nonce_and_sequence(capture
     p._token_bytes = lambda n: b"z" * 16
     out = _decoded(p.due(10.0))
     assert [k for k, _, _ in out] == ["HELLO"]
-    h = out[0][1]
+    h = out[0][1]                                               # 같은 쌍 키로 열렸다 (_decoded)
     assert h["epoch"] == 0x22222222 and h["seq"] == 0 and h["payload"][:16] == b"z" * 16
     assert out[0][2] == SRC
     assert p.due(30.0) == []
@@ -1126,8 +1202,8 @@ def test_probe5_sends_two_rounds_of_advancing_keepalives_from_five_sources(captu
     assert p.due(10.99) == []
     second = p.due(11.0)                                        # 잠정 경로 수명 5초 안의 둘째 바퀴
     for out, seqs in ((first, [2, 3, 4, 5, 6]), (second, [7, 8, 9, 10, 11])):
-        assert [via for _, _, _, via in out] == [1, 2, 3, 4, 5]
-        rows = [(k, H.decode_packet(d)[0]) for k, d, _, _ in out]
+        assert [via for _, _, _, via, _ in out] == [1, 2, 3, 4, 5]
+        rows = [(k, _open(d)) for k, d, _, _, _ in out]
         assert [k for k, _ in rows] == ["KEEPALIVE"] * 5
         assert [h["seq"] for _, h in rows] == seqs              # 고정된 epoch 에서 전진한다
         assert {h["epoch"] for _, h in rows} == {0x11111111}
@@ -1141,8 +1217,8 @@ def test_flood_sends_twenty_hellos_a_second_for_ten_seconds_from_one_outside_sou
     while t <= 25.0:
         sent += p.due(t)
         t = round(t + 0.01, 2)
-    assert {via for _, _, _, via in sent} == {1}
-    hellos = [H.decode_packet(d)[0] for _, d, _, _ in sent]
+    assert {via for _, _, _, via, _ in sent} == {1}
+    hellos = [_open(d) for _, d, _, _, _ in sent]
     assert len(hellos) == 200
     assert {h["type"] for h in hellos} == {H.HELLO} and {h["epoch"] for h in hellos} == {0x11111111}
     assert {h["payload"] for h in hellos} == {b"m" * 16 + bytes([10, 100, 0, 3])}
@@ -1161,7 +1237,7 @@ def test_an_endpoint_sends_through_a_separate_socket_for_each_outside_source(cap
     ep = H.FakeEndpoint(_peer("probe5"), main)
     try:
         dest = receiver.getsockname()
-        data = H.encode_packet(0x03, 1, 1, 0)
+        data = _pkt(0x03, 1, 1, 0)
         ports = set()
         for via in (0, 1, 2, 1):
             ep._send("KEEPALIVE", data, dest, via)
@@ -1244,15 +1320,35 @@ def test_fake_peers_join_through_the_real_server_and_answer_hellos(running):
            timeout=2 * H.HOST_REPORT_OPEN_S + 5)
     assert h.admin(f"room id={host['room']}")["pairs"] == 1
 
-    # 진짜 UDP. 가짜 호스트의 등록 후보로 HELLO 를 보내면 HELLO_ACK 이 echo 로 온다.
+    # 가짜 플레이어는 get_peers 로 준비된 호스트의 공개키를 얻는다.
+    h.wait(rf"HARNESS fake\.key name=FakePlayer port={player['port']} peer_id={host['peer_id']}")
+
+    # 진짜 UDP. 키 쌍을 가진 참가자 하나가 public_key 와 함께 등록하고 확인을 받는다. 가짜 호스트의 등록 후보로
+    # 봉인한 HELLO 를 보내면 그 쌍 키로 봉인한 HELLO_ACK 이 echo 로 온다.
+    import ipaddress
+
+    secret, public = H.tunnel_crypto.generate_key_pair()
+    status, me = h.post("join_room", {"room_id": host["room"], "client_nonce": secrets.token_hex(16), "name": "Manual"})
+    assert status == 200
+    creds = {"room_id": host["room"], "peer_id": me["peer_id"], "peer_token": me["peer_token"]}
+    status, _ = h.post("register_candidate", {**creds, "candidates": [{"ip": host["ip"], "port": 9, "kind": "local"}],
+                                              "public_key": public.hex()})
+    assert status == 200
+    h.wait(rf"HARNESS fake\.key name=FakeHost port={host['port']} peer_id={me['peer_id']}",
+           timeout=2 * H.HOST_REPORT_OPEN_S + 5)
+    status, peers = h.post("get_peers", creds)
+    assert status == 200 and peers["peers"][0]["ready"] is True
+    send, recv = H.tunnel_crypto.pair_keys(secret, public, bytes.fromhex(peers["peers"][0]["public_key"]))
+    hello = H.encode_packet(H.HELLO, me["peer_id"], 0x55, 0, b"Q" * 16 + ipaddress.IPv4Address(me["virtual_ip"]).packed,
+                            send)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("0.0.0.0", 0))
         s.settimeout(5)
-        s.sendto(_hello(peer_id=player["peer_id"], nonce=b"Q" * 16, vip=player["virtual_ip"]), (host["ip"], host["port"]))
+        s.sendto(hello, (host["ip"], host["port"]))
         data, src = s.recvfrom(2048)
     hdr, why = H.decode_packet(data)
     assert why == "" and hdr["type"] == H.HELLO_ACK and hdr["peer_id"] == host["peer_id"]
-    assert hdr["payload"] == b"Q" * 16 + bytes([10, 100, 0, 1]) and src[1] == host["port"]
+    assert H.tunnel_crypto.open_packet(recv, data) == b"Q" * 16 + bytes([10, 100, 0, 1]) and src[1] == host["port"]
     h.wait(r"HARNESS fake\.tx name=FakeHost port=\d+ type=HELLO_ACK ")
 
     assert h.admin("fake_clear") == {"ok": True, "stopped": 2}

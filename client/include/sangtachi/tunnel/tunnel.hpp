@@ -10,9 +10,10 @@
 // |------|------|------|-------------|----|
 // | 1 | 8.1 공통 검사 1~6 | tunnel/packet 의 check_common | `drop_short` ... `drop_type_length` | 프로세스 |
 // | 2 | 8.1 검사 7. 대조 집합은 세션 표다 (5.7: 명부가 아니다) | 여기 | `drop_unknown_peer` | 프로세스 |
-// | 3 | 8.1 검사 8. 폐기 목록 | 여기 | `drop_retired_epoch` | 그 세션 |
-// | 4 | 9.4.1 종료 상태 | 여기 | `drop_terminal_state` | 그 세션 |
-// | 5 | 8.2, 9.5, 8.3, 타입별 검사, 부수 효과 | peer/session 의 Session::receive | 그 머리의 표 | 그 세션 |
+// | 3 | 8.1 검사 8. 그 세션의 쌍 키로 연다 (tunnel/crypto) | 여기 | `drop_bad_tag` | 그 세션 |
+// | 4 | 8.1 검사 9. 폐기 목록 | 여기 | `drop_retired_epoch` | 그 세션 |
+// | 5 | 9.4.1 종료 상태 | 여기 | `drop_terminal_state` | 그 세션 |
+// | 6 | 8.2, 9.5, 8.3, 타입별 검사, 부수 효과. 연 평문으로 한다 | peer/session 의 Session::receive | 그 머리의 표 | 그 세션 |
 //
 // 어느 카운터 표에 올리는지는 이름이 아니라 오르는 자리가 정한다 (counters.hpp). 검사 7 을 지나면
 // 세션이 정해졌으므로 그 뒤는 전부 그 세션의 표다.
@@ -21,10 +22,11 @@
 //
 // | 자리 | 정한 것 | 근거 |
 // |------|---------|------|
-// | 9.4.1 종료 상태 폐기의 자리 | 8.1 전체(1~8) 뒤, 8.2 앞. 종료 세션 앞으로 온 폐기 epoch 패킷은 `drop_retired_epoch` 다 | 8.1 은 공통 검사다. 종료 세션도 검사 7 의 "세션이 있는 피어" 에 든다(5.6 이 그 패킷을 `drop_unknown_peer` 가 아니라 `drop_terminal_state` 로 적었다) |
+// | 9.4.1 종료 상태 폐기의 자리 | 8.1 전체(1~9) 뒤, 8.2 앞. 종료 세션 앞으로 온 폐기 epoch 패킷은 `drop_retired_epoch` 다 | 8.1 은 공통 검사다. 종료 세션도 검사 7 의 "세션이 있는 피어" 에 든다(5.6 이 그 패킷을 `drop_unknown_peer` 가 아니라 `drop_terminal_state` 로 적었다) |
 // | 폐기 목록의 개수 | 프로세스(터널)에 하나. 상한 `MAX_RETIRED_EPOCHS` | 4.3 이 "폐기 목록" 을 단수로 적었다 |
 // | 4.3 등록 표의 첫 행과 5.1 시도 nonce 폐기 | **다음 `create_session` 때** 등록한다. 그때 남아 있는 종료 세션의 고정 상대 epoch 와, 끝난 시도의 nonce 다 | 4.3 "우리가 `IDLE`에서 새 시도를 시작할 때", 3장 "항목은 우리가 새 시도를 시작할 때만 생긴다". 지워진 세션의 epoch 는 4.3 대로 등록할 값이 없다 |
 // | 같은 `peer_id` 의 활성 세션이 있는데 또 만든다 | 만들지 않고 널 | 8.5 "비어 있지 않으면 구현 결함" 과 같은 종류다 |
+// | 쌍 키를 만들지 못한다 | 만들지 않고 널. 두 공개키가 같거나 공유 비밀이 0 이다 | protocol.md 4.6 키, 9.6 의 `CONTROL_PLANE_EXCHANGE_FAILED` 행 |
 // | 상대 가상 IP 가 라우팅 칸으로 갈 수 없다 | 만들지 않고 널. `10.100.0.1`~`.10` 밖이거나, 자신의 가상 IP 이거나, 그 칸에 활성 세션이 있다 | 8.5 "자신의 칸도 비어 있다", "비어 있지 않으면 구현 결함이다" |
 // | 8.5 출발지 검사의 자신의 가상 IP | `create_room`, `join_room` 성공 응답의 가상 IP(`set_local_virtual_ip`). 세션을 만들 때도 그 요청의 값으로 덮는다. 방을 떠나면 잊는다. 모르면 출발지가 맞을 수 없으므로 `tx_drop_bad_src` | 한 방에서 자신의 가상 IP 는 하나다(control_plane.md 4장 연산). 세션을 기다리면 호스트 혼자인 동안 어댑터의 패킷이 전부 `tx_drop_bad_src` 다 |
 // | 송신 실패 | `sendto` 가 실패하면 `kSendFailed`. 학습 전이라 후보 전체로 나갈 때는 실패한 자리에서 멈춘다 | roadmap.md Phase 4 `send` "중간에 `sendto` 가 실패하면 거기서 멈춘다" |
@@ -48,6 +50,7 @@
 #include "sangtachi/peer/epoch.hpp"
 #include "sangtachi/peer/session.hpp"
 #include "sangtachi/timer.hpp"
+#include "sangtachi/tunnel/crypto.hpp"
 #include "sangtachi/tunnel/packet.hpp"
 #include "sangtachi/tunnel/roster_publisher.hpp"
 #include "sangtachi/tunnel/router.hpp"
@@ -127,6 +130,8 @@ struct NewSession {
     std::vector<network::Endpoint> candidates;
     bool peer_is_host = false;
     std::string peer_name;  // control_plane.md 2.7. 형식에 어긋나거나 비면 `-` 로 싣는다
+    KeyPair local_key;      // 이 참가의 키 쌍 (protocol.md 4.6 키). 비밀 키는 로그에 싣지 않는다
+    PublicKey peer_public_key;  // 제어 평면이 준 상대의 공개키 (control_plane.md 4.5)
 };
 
 class Tunnel {
@@ -136,8 +141,8 @@ public:
     Tunnel(const Tunnel&) = delete;
     Tunnel& operator=(const Tunnel&) = delete;
 
-    // 상대 후보를 받았다 (9.1 `IDLE` -> `PUNCHING`). 위 머리 표의 등록을 먼저 하고, 새 epoch 와
-    // nonce 를 뽑아 세션을 만든다. 난수원이 실패하거나 같은 peer_id 의 활성 세션이 있으면 널.
+    // 상대 후보를 받았다 (9.1 `IDLE` -> `PUNCHING`). 위 머리 표의 등록을 먼저 하고, 쌍 키를 만들고 새
+    // epoch 와 nonce 를 뽑아 세션을 만든다. 쌍 키나 난수원이 실패하거나 같은 peer_id 의 활성 세션이 있으면 널.
     // 같은 peer_id 의 종료 세션은 이 자리에서 지운다.
     peer::Session* create_session(const NewSession& request);
 

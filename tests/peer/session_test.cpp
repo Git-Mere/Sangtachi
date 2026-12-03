@@ -99,6 +99,35 @@ TEST_CASE("session: HELLO retransmits every 200ms with the same nonce and new se
     REQUIRE(f.session.hello_due() == kT0 + 400);
 }
 
+TEST_CASE("session: after sequence 0xFFFFFFFF nothing more is sent", "[peer][session][crypto]") {
+    // 4.4: 순환하지 않는다. 같은 키 아래 nonce(peer_id, epoch, sequence)가 다시 나오지 않게 한다 (4.6).
+    FakeIo io;
+    peer::SessionConfig config = session_config();
+    config.first_sequence = 0xFFFFFFFEu;
+    Session session(config, io.io(), kT0);
+    session.start_punch(kT0);  // 후보 둘에 HELLO 둘. 번호 0xFFFFFFFE, 0xFFFFFFFF
+    REQUIRE(io.sent.size() == 2);
+    REQUIRE(io.sent[0].header.sequence == 0xFFFFFFFEu);
+    REQUIRE(io.sent[1].header.sequence == 0xFFFFFFFFu);
+    REQUIRE(io.sent[1].opened);
+    REQUIRE(session.sequence_exhausted());
+    REQUIRE(session.counters().value(Counter::TxDropSeqExhausted) == 0);
+    session.poll(kT0 + 200);  // 재전송 차례
+    REQUIRE(io.sent.size() == 2);
+    REQUIRE(session.counters().value(Counter::TxDropSeqExhausted) == 2);
+    REQUIRE(session.counters().value(Counter::TxErrSend) == 0);
+}
+
+TEST_CASE("session: every packet it sends opens with the pair send key", "[peer][session][crypto]") {
+    Fixture f;
+    f.connect();
+    f.session.poll(kT0 + 5000);
+    REQUIRE_FALSE(f.io.sent.empty());
+    for (const auto& p : f.io.sent) {
+        REQUIRE(p.opened);
+    }
+}
+
 // ---------------------------------------------------------------- 9.2 이중 플래그, 9.4 전이표
 
 TEST_CASE("session: HELLO_ACK arriving first in PUNCHING is accepted", "[peer][session]") {

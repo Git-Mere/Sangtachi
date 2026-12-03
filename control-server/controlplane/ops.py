@@ -73,16 +73,23 @@ def pair_sk(a: int, b: int) -> str:
 def peer_element(peer: dict, pair: dict | None, elapsed_ms: Callable[[dict], int]) -> dict:
     """4.5 peers 원소 하나. pair 는 그 쌍의 PAIR# 항목이고 없으면 None 이다.
 
-    ready 는 PAIR# 의 존재만으로 정한다. 후보 수를 다시 세지 않는다. name 은 등록한 그대로다(2.7). 나머지 세
+    ready 는 PAIR# 의 존재만으로 정한다. 후보 수를 다시 세지 않는다. name 은 등록한 그대로다(2.7). 나머지 네
     필드는 ready 일 때만 넣는다. elapsed_ms 는 PAIR# 항목을 받아 7.4 시계의 경과를 돌려주는 함수다.
+
+    ready 인데 그 피어의 public_key 가 없으면 판정 불가이고 internal 이다. 키 없는 원소를 내지 않는다.
+    후보와 키는 같은 쓰기가 넣고(4.4) 확인은 양쪽 후보를 요구하므로 정상 저장소에서는 나오지 않는다.
     """
     element = {"peer_id": peer["peer_id"], "virtual_ip": peer["virtual_ip"], "name": peer["name"],
                "ready": pair is not None}
     if pair is None:
         return element
+    public_key = peer.get("public_key")
+    if public_key is None:
+        raise OpError("internal", "준비된 피어의 public_key 가 없다")
     element["punch_delay_ms"] = pair["punch_delay_ms"]
     element["elapsed_since_ready_ms"] = elapsed_ms(pair)
     element["candidates"] = [dict(c) for c in peer["candidates"]]
+    element["public_key"] = public_key
     return element
 
 
@@ -366,13 +373,14 @@ class Service:
     def _register_candidate(self, body: dict) -> dict:
         peer_id = _uint32(body, "peer_id")
         token = ids.check_peer_token(body.get("peer_token"))
+        public_key = ids.check_public_key(body.get("public_key"))
         stored, rejected = sanitize_candidates(body.get("candidates"))
         room_id = ids.normalize_room_id(body.get("room_id"))
         now = self._now_ms()
         view = self.store.query_room(room_id)
         _check_room(view.room, now)
         self._authenticate(view, peer_id, token)
-        if not self.store.register_candidates(room_id, peer_id, token, stored):
+        if not self.store.register_candidates(room_id, peer_id, token, stored, public_key):
             raise OpError("unauthorized")  # 토큰 검사 뒤 회수됐다 (4.6 서버 회수)
         return {"accepted": len(stored), "rejected": rejected}
 

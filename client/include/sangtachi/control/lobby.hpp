@@ -52,7 +52,7 @@
 //
 // ## 비밀
 //
-// `peer_token` 과 `client_nonce` 는 SubmitRequest::body 밖으로 나가지 않는다. `room_id` 는
+// `peer_token` 과 `client_nonce` 는 SubmitRequest::body 밖으로 나가지 않는다. 비밀 키는 `OpenSession` 으로 터널에만 간다. `room_id` 는
 // 그 밖에 `ROOM` 줄 하나에만 실린다. LogLine 은 셋 중 어느 것도 싣지 않는다
 // (architecture.md 3.5 "peer_token 은 프로세스 밖으로 나가지 않는다", "방 코드도 표준 출력이다").
 // 형식이 틀린 `join` 의 WARN 에도 친 문자열을 싣지 않는다. 한 글자 틀린 방 코드일 수 있다.
@@ -95,6 +95,7 @@
 // | 자리 | 거동 | 출처 |
 // |------|------|------|
 // | client_nonce 를 뽑지 못함 (CSPRNG 실패) | 요청을 보내지 않고 `FAIL CONTROL_PLANE_EXCHANGE_FAILED` 뒤 로비. 예측 가능한 값으로 대신하지 않는다 | control_plane.md 2.4 |
+// | 키 쌍을 만들지 못함 | 같다. 참가를 시작할 때 client_nonce 와 같이 만든다 | protocol.md 4.6 키 |
 // | 요청 본문 생성기가 거부함 | 같다. 입력을 먼저 검사하므로 정상 경로에서는 생기지 않는다 | 이 코드 |
 // | 미결 중에 host_report 주기나 register_candidate 재시도 차례가 옴 | 미결 응답 직후에 보낸다. 건너뛰는 것은 get_peers 폴링뿐이다. 재시도 횟수는 실제로 보낸 횟수다. host_report 주기는 그 송신에서 다시 센다 | concurrency.md 8장 |
 // | 호스트의 confirm 대상 | 사람이 수락한 상대. 응답의 `confirmed` 에 나오거나 `peers` 에서 `ready` 가 참으로 보이거나 응답에서 사라질 때까지 매 호출에 싣는다. 양쪽 후보는 서버가 확인한다 | control_plane.md 4.6 수락과 거절, 8.4 의 7번 |
@@ -385,6 +386,9 @@ struct ControlReply {
 // 시도마다 새 client_nonce 를 하나 준다. 제품 경로는 generate_client_nonce 다. 실패하면 nullopt.
 using NonceSource = std::function<std::optional<ClientNonce>()>;
 
+// 참가마다 새 키 쌍을 하나 준다 (protocol.md 4.6 키). 제품 경로는 tunnel::generate_key_pair 다. 실패하면 nullopt.
+using KeySource = std::function<std::optional<tunnel::KeyPair>()>;
+
 // 단조 시계 밀리초. 수립 시간의 기점과 참가 요청의 마감 시각에만 쓴다. 제품 경로는 platform::monotonic_ms 다.
 using LobbyClock = std::function<Millis()>;
 
@@ -439,9 +443,9 @@ class Lobby {
 public:
     // name 은 처음 표시 이름이다 (architecture.md 3.5 --name). 다음 host 와 join 이 이것을 싣는다.
     // clock 이 비면 수립 시간의 기점과 요청을 처음 본 때가 0 이다. collect 가 비면 반사 후보만 등록한다(위 경계 표).
-    // retry_delay 가 비면 재시도 간격이 상한 kRetryIntervalMs 다.
+    // retry_delay 가 비면 재시도 간격이 상한 kRetryIntervalMs 다. keys 가 비면 tunnel::generate_key_pair 다.
     Lobby(NonceSource nonce, std::string name, LobbyClock clock = {},
-          CandidateCollector collect = {}, RetryDelay retry_delay = {});
+          CandidateCollector collect = {}, RetryDelay retry_delay = {}, KeySource keys = {});
 
     // 역할 없이 기동했을 때 로비 안내를 낸다. 역할을 줬으면 부르지 않는다. 바로 시도가 시작되기 때문이다.
     [[nodiscard]] LobbyActions on_start();
@@ -576,6 +580,7 @@ private:
     void on_host_report(Batch& out, const Reply<HostReport>& reply, const Pending& pending);
 
     NonceSource nonce_;
+    KeySource keys_;
     LobbyClock clock_;
     CandidateCollector collect_;
     RetryDelay retry_delay_;
@@ -592,6 +597,7 @@ private:
     std::uint32_t peer_id_ = 0;
     std::uint32_t local_vip_ = 0;
     std::optional<PeerToken> token_;
+    std::optional<tunnel::KeyPair> key_;  // 이 참가의 키 쌍 (protocol.md 4.6 키). 로그에 싣지 않는다
 
     // 재시도할 요청 (create_room, join_room, register_candidate). 같은 본문을 다시 보낸다 (8.3).
     http::Op request_op_ = http::Op::kCreateRoom;

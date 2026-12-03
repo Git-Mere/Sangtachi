@@ -98,6 +98,7 @@ PeerView ready(std::uint32_t peer_id, std::vector<Candidate> candidates) {
     v.punch_delay_ms = 1000;
     v.elapsed_since_ready_ms = 10;
     v.candidates = std::move(candidates);
+    v.public_key.fill(std::byte{0x9C});
     return v;
 }
 
@@ -159,7 +160,7 @@ class Sim {
 public:
     explicit Sim(std::string name = std::string(kName), CandidateCollector collect = {}, RetryDelay retry_delay = {})
         : lobby([this] { return next_nonce(); }, std::move(name), [this] { return now; }, std::move(collect),
-                std::move(retry_delay)) {
+                std::move(retry_delay), [this] { return next_key(); }) {
         secrets.emplace_back(kToken);
     }
 
@@ -175,6 +176,8 @@ public:
     int stun_cancels = 0;
     bool stun_running = false;
     bool fail_nonce = false;
+    bool fail_key = false;
+    std::vector<sangtachi::tunnel::KeyPair> keys;  // 참가마다 준 키 쌍 (protocol.md 4.6 키)
     bool drop_next = false;
     int dropped = 0;
     std::vector<std::string> secrets;  // 로그에 나오면 안 되는 문자열
@@ -319,6 +322,16 @@ public:
     }
 
 private:
+    std::optional<sangtachi::tunnel::KeyPair> next_key() {
+        if (fail_key) {
+            return std::nullopt;
+        }
+        sangtachi::tunnel::SecretKey secret{};
+        secret.fill(static_cast<std::byte>(0x40 + keys.size()));
+        keys.push_back(*sangtachi::tunnel::key_pair_from_secret(secret));
+        return keys.back();
+    }
+
     std::optional<ClientNonce> next_nonce() {
         if (fail_nonce) {
             return std::nullopt;
@@ -1473,6 +1486,48 @@ TEST_CASE("lobby: a nonce failure sends nothing and fails") {
     sim.fail_nonce = false;
     sim.command("join ABCDEF");
     CHECK(sim.sent.size() == 1);
+}
+
+TEST_CASE("lobby: a key pair failure sends nothing and fails") {
+    // protocol.md 4.6 키. 참가를 시작할 때 client_nonce 와 같이 만든다. 대신할 값을 쓰지 않는다.
+    Sim sim;
+    sim.fail_key = true;
+    sim.command("join ABCDEF");
+    CHECK(sim.sent.empty());
+    REQUIRE(sim.count_fail() == 1);
+    CHECK(is_cpef(sim.printed.back()));
+    CHECK(sim.lobby.in_lobby());
+}
+
+TEST_CASE("lobby: register carries the public key of this join and the session gets the pair") {
+    Sim sim;
+    sim.player_polling();
+    REQUIRE(sim.keys.size() == 1);
+    const std::string key_hex = sangtachi::control::format_public_key(sim.keys[0].public_key);
+    CHECK(body_string(sim.sent.back().request.body, "public_key") == key_hex);
+    sim.advance(kGetPeersPollMs);
+    const PeerView host = ready(kHostId, {cand("198.51.100.7", 5000)});
+    sim.reply(peers({host}));
+    REQUIRE(sim.opened.size() == 1);
+    CHECK(sim.opened[0].request.local_key.secret == sim.keys[0].secret);
+    CHECK(sim.opened[0].request.local_key.public_key == sim.keys[0].public_key);
+    CHECK(sim.opened[0].request.peer_public_key == host.public_key);
+    // 비밀 키는 로그에 싣지 않는다.
+    const std::string secret_hex = sangtachi::control::format_public_key(sim.keys[0].secret);
+    for (const auto& line : sim.logs) {
+        for (const auto& f : line.fields) {
+            CHECK(f.value.find(secret_hex) == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("lobby: every join draws a new key pair") {
+    Sim sim;
+    setup(sim, Setup::kPlayerSettled);
+    sim.command("leave");
+    sim.command("join ABCDEF");
+    REQUIRE(sim.keys.size() == 2);
+    CHECK(sim.keys[0].public_key != sim.keys[1].public_key);
 }
 
 TEST_CASE("lobby: the room line uses the normalized room id of the response") {

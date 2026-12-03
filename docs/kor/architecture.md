@@ -77,6 +77,7 @@
 | `peer/candidates` | 로컬 후보 판정, 기본 경로, 등록 목록, 자기 서브넷 집합 (`protocol.md` 10.1). 인터페이스 열거와 경로 조회는 주입받고 기본은 `platform/interfaces` 다 | 없음 |
 | `peer/epoch` | `session_epoch` 생성, 시도 nonce, 폐기 목록 (`protocol.md` 4.3, 5.1). 난수원은 주입받고 기본은 `platform/random` 이다. `peer/session` 이 쓴다 | 없음 |
 | `tunnel/packet` | 터널 헤더 직렬화/역직렬화, 손상 패킷 검증 | 없음 |
+| `tunnel/crypto` | 참가의 키 쌍, 쌍 키, 패킷 봉인과 열기 ([`protocol.md`](protocol.md) 4.6). OS 헤더를 들이지 않는다 | OpenSSL |
 | `tunnel/replay` | `sequence` 비교와 수용 창 (`protocol.md` 4.4, 4.5). `tunnel/tunnel` 이 쓴다 | 없음 |
 | `tunnel/tunnel` | 패킷 타입별 디스패치, 캡슐화/역캡슐화, 시퀀스 관리 | 없음 |
 | `tunnel/router` | 가상 IP -> 피어 세션 매핑, 목적지 결정 | 없음 |
@@ -696,17 +697,18 @@ Minecraft Java Edition은 게임플레이에 TCP를 쓰지만, 터널 자체는 
 
 ### MTU 처리
 
-터널 헤더가 붙으므로 페이로드 가용 크기가 줄어든다.
+터널 헤더와 태그가 붙으므로 페이로드 가용 크기가 줄어든다.
 
 ```text
 1500 (경로 MTU 가정)
  - 20 (외부 IPv4 헤더)
  -  8 (외부 UDP 헤더)
  - 20 (TunnelHeader)
-= 1452 바이트 (내부 IP 패킷 최대치)
+ - 16 (태그)
+= 1436 바이트 (내부 IP 패킷 최대치)
 ```
 
-가상 어댑터 MTU 기본값은 [`protocol.md`](protocol.md) 12장이 소유한다. 위 1452바이트보다 여유를 둔 값이며, 여유폭의 근거와 DF 비트 취급도 그 장에 있다. **여기에 숫자를 복사하지 않는다.** 복사해 두면 그 값이 바뀔 때 이 문서가 낡는다.
+가상 어댑터 MTU 기본값은 [`protocol.md`](protocol.md) 12장이 소유한다. 위 1436바이트보다 여유를 둔 값이며, 여유폭의 근거와 DF 비트 취급도 그 장에 있다. **여기에 숫자를 복사하지 않는다.** 복사해 두면 그 값이 바뀔 때 이 문서가 낡는다.
 
 다만 위 계산은 **외부 경로 MTU가 1500이라는 가정**에 의존한다. PPPoE 회선이나 다른 터널을 경유하는 경로는 이보다 작고, 그 경우 외부 UDP 패킷이 조각화된다. 가정이 깨지는 경로의 실측과 한계 기록도 같은 장이 정한다.
 
@@ -719,14 +721,16 @@ Minecraft Java Edition은 게임플레이에 TCP를 쓰지만, 터널 자체는 
 ```text
  오프셋  크기  필드              설명
    0      4   magic             0x53414E47 ("SANG")
-   4      1   version           0x01
+   4      1   version           0x02
    5      1   type              PacketType
-   6      2   payload_length    헤더 뒤 바이트 수
+   6      2   payload_length    헤더 뒤 바이트 수. 암호문과 태그
    8      4   peer_id           송신 피어 식별자
   12      4   session_epoch     송신 피어의 이번 세션 시도 식별자
   16      4   sequence          방향별 단조 증가 카운터
   = 20 바이트, 네트워크 바이트 오더
 ```
+
+헤더 뒤는 페이로드의 암호문과 태그 16바이트다. 쌍 키와 봉인 규칙은 [`protocol.md`](protocol.md) 4.6 키와 봉인이 갖는다.
 
 `session_epoch`는 **세션 시도 단위**이고 프로세스 단위가 아니다. 이 필드가 없으면 재시작이나
 재시도 후 이전 시도의 지연 패킷이 새 세션에 수용된다.
@@ -1496,7 +1500,7 @@ Sangtachi/
 |   |   |   +-- linux/   clock, exe_path, interfaces, netlink, subnet_check, tun (ADR 0035)
 |   |   +-- network/     endpoint, stun, stun_client
 |   |   +-- peer/        session, epoch, candidates
-|   |   +-- tunnel/      packet, tunnel, router, replay, data_sender, roster_publisher
+|   |   +-- tunnel/      packet, crypto, tunnel, router, replay, data_sender, roster_publisher
 |   |   +-- testbuild/   instrument (시험 빌드에서만)
 |   |   +-- telemetry/   telemetry (레코드와 세션 값), uploader ([telemetry] 스레드) (9장 텔레메트리 업로드)
 |   |   +-- ui/          view, gui_ui, main_window, gui_main (GUI 실행 파일)
@@ -1592,7 +1596,6 @@ Wintun이 제공하지 **않는** 것을 명확히 한다. 피어 발견, STUN, 
 
 다음은 의도적으로 초기 아키텍처에 넣지 않는다. 필요해지면 [`decisions/`](decisions/)에 결정 기록을 남기고 도입한다.
 
-- **암호화 및 피어 인증**: 터널 페이로드는 평문이다. 스트레치 목표.
 - **릴레이 폴백 (TURN 유사)**: 직접 연결 실패 시 대안 경로 없음. 스트레치 목표.
 - **완전한 ICE**: 최소 연결 수립 절차만 둔다.
 - **11명 이상과 플레이어 간 메시**: 한 방은 최대 10명이고 터널은 호스트와 각 플레이어 사이에만

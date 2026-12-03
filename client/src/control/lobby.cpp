@@ -354,8 +354,9 @@ std::string_view to_token(LobbyRole role) noexcept {
 // ---------------------------------------------------------------- Lobby
 
 Lobby::Lobby(NonceSource nonce, std::string name, LobbyClock clock, CandidateCollector collect,
-             RetryDelay retry_delay)
+             RetryDelay retry_delay, KeySource keys)
     : nonce_(std::move(nonce)),
+      keys_(std::move(keys)),
       clock_(std::move(clock)),
       collect_(std::move(collect)),
       retry_delay_(std::move(retry_delay)),
@@ -518,7 +519,9 @@ void Lobby::start_attempt(Batch& out, LobbyRole role, std::string_view room) {
 
     // 한 참가에 한 값이다. 재시도에는 같은 본문을 다시 보내므로 값이 바뀌지 않는다 (2.4).
     const std::optional<ClientNonce> nonce = nonce_ ? nonce_() : std::nullopt;
-    if (!nonce) {
+    // 키 쌍도 참가마다 하나다 (protocol.md 4.6 키). register_candidate 가 공개키를 싣는다.
+    key_ = keys_ ? keys_() : tunnel::generate_key_pair();
+    if (!nonce || !key_) {
         fail(out, FailCode::kControlPlaneExchangeFailed);
         return;
     }
@@ -840,6 +843,7 @@ void Lobby::end_attempt(Batch& out, std::string_view reason, bool leave_room) {
     room_id_.clear();
     peer_id_ = 0;
     token_.reset();
+    key_.reset();
     last_peers_.clear();
     approved_.clear();
     rejected_.clear();
@@ -1034,7 +1038,7 @@ LobbyActions Lobby::on_stun_done(bool ok, std::span<const network::StunMapping> 
                                           view.public_ip) == collected.local_addresses.end();
     stun_view_ = view;
     std::optional<std::string> body =
-        register_candidate_body(room_id_, peer_id_, *token_, collected.registration);
+        register_candidate_body(room_id_, peer_id_, *token_, collected.registration, key_->public_key);
     if (!body) {
         fail(out, FailCode::kControlPlaneExchangeFailed);
         return std::move(out).finish();
@@ -1222,6 +1226,8 @@ void Lobby::open_pair(Batch& out, const PeerView& peer, Millis setup_base_ms) {
     open.request.candidates = endpoints(peer.candidates);
     open.request.peer_is_host = role_ == LobbyRole::kPlayer;
     open.request.peer_name = peer.name;
+    open.request.local_key = *key_;
+    open.request.peer_public_key = peer.public_key;
     open.role = role_;
     open.setup_base_ms = setup_base_ms;
     open.facts = facts(same_lan);

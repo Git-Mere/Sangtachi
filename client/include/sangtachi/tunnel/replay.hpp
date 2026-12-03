@@ -17,10 +17,10 @@ namespace sangtachi::tunnel {
 
 // a 가 b 보다 엄격히 새로운가. a == b 는 거짓이다 (protocol.md 4.4 sequence).
 //
-// `a != b` 를 빼면 같은 번호가 새 패킷으로 분류되어 재생 방어가 무력화된다.
-// 뺄셈은 uint32_t 에서 순환하므로 0xFFFFFFFF 다음의 0 이 새롭다.
+// 보내는 쪽이 순환하지 않으므로(4.4) 순서는 부호 없는 32비트의 크기다. 순환을 가정한 비교를 쓰면
+// 반 바퀴(2^31) 뒤의 옛 번호가 새 번호로 보여, 인증된 옛 패킷의 재생이 창을 밀어낸다.
 [[nodiscard]] constexpr bool is_newer(std::uint32_t a, std::uint32_t b) noexcept {
-    return a != b && static_cast<std::uint32_t>(a - b) < 0x80000000u;
+    return a > b;
 }
 
 // 판정 결과. 앞의 둘이 수용, 뒤의 둘이 폐기다. 폐기 둘의 카운터 이름은 8.3 이 정한다
@@ -36,7 +36,7 @@ enum class ReplayVerdict : std::uint8_t {
 struct ReplayDecision {
     ReplayVerdict verdict = ReplayVerdict::kDuplicate;
     std::uint32_t seq = 0;
-    // kAdvance 이면 shift (1 .. 2^31-1. 첫 패킷이면 0), kReorder 이면 back (1 .. 64).
+    // kAdvance 이면 shift (1 .. 2^32-1. 첫 패킷이면 0), kReorder 이면 back (1 .. 64).
     // 폐기면 뜻이 없다.
     std::uint32_t distance = 0;
     // 이 패킷의 위치 (4.5 pkt_pos). 수용일 때만 뜻이 있다.
@@ -85,8 +85,8 @@ public:
     [[nodiscard]] std::uint64_t seen_bits() const noexcept { return seen_bits_; }
 
 private:
-    std::uint32_t highest_ = 0;    // 지금까지 받은 최대 sequence (32비트 순환)
-    std::uint64_t position_ = 0;   // highest 의 순환 없는 64비트 확장 위치
+    std::uint32_t highest_ = 0;    // 지금까지 받은 최대 sequence
+    std::uint64_t position_ = 0;   // highest 의 위치. REPLAY_WINDOW 에서 시작한다
     std::uint64_t seen_bits_ = 0;  // back=1..64 의 수신 비트맵. back=b 는 비트 (b-1)
     bool initialized_ = false;
 };

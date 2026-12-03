@@ -19,7 +19,6 @@
 // 케이스가 있다. 값은 코드에서 가져오지 않고 이 파일에 따로 적는다. 구현과 시험이 같은 상수를
 // 보면 그 상수가 틀려도 둘 다 같이 틀린다. 숫자의 출처는 protocol.md 4.1, 5장 표, 5.1~5.7 이다.
 
-using sangtachi::tunnel::build_packet;
 using sangtachi::tunnel::check_common;
 using sangtachi::tunnel::CloseReason;
 using sangtachi::tunnel::counter_name;
@@ -33,7 +32,6 @@ using sangtachi::tunnel::encode_hello;
 using sangtachi::tunnel::encode_ping;
 using sangtachi::tunnel::encode_roster;
 using sangtachi::tunnel::Header;
-using sangtachi::tunnel::HeaderFields;
 using sangtachi::tunnel::HelloPayload;
 using sangtachi::tunnel::is_known_type;
 using sangtachi::tunnel::is_valid_name;
@@ -53,8 +51,9 @@ using Bytes = std::vector<std::byte>;
 
 // 4.1 와이어 레이아웃과 3장 상수. 여기 따로 적는다.
 constexpr std::uint32_t kMagic = 0x53414E47u;  // "SANG"
-constexpr unsigned kVersion = 0x01u;
+constexpr unsigned kVersion = 0x02u;
 constexpr std::size_t kHeader = 20;
+constexpr std::size_t kTag = 16;  // 4.6 봉인. 이 파일은 태그를 검사하지 않으므로 자리만 채운다
 
 // 5장 타입 값.
 constexpr unsigned kHello = 0x01u;
@@ -105,7 +104,7 @@ struct RawHeader {
     std::uint32_t magic = kMagic;
     unsigned version = kVersion;
     unsigned type = kKeepalive;
-    std::optional<unsigned> payload_length;  // 없으면 실제 페이로드 길이를 적는다
+    std::optional<unsigned> payload_length;  // 없으면 실제 페이로드 길이에 태그 자리를 더해 적는다
     std::uint32_t peer_id = 0x11223344u;
     std::uint32_t session_epoch = 0x55667788u;
     std::uint32_t sequence = 0x99AABBCCu;
@@ -116,11 +115,12 @@ Bytes datagram(const RawHeader& h, const Bytes& payload) {
     put_u32(out, h.magic);
     put_u8(out, h.version);
     put_u8(out, h.type);
-    put_u16(out, h.payload_length.value_or(static_cast<unsigned>(payload.size())));
+    put_u16(out, h.payload_length.value_or(static_cast<unsigned>(payload.size() + kTag)));
     put_u32(out, h.peer_id);
     put_u32(out, h.session_epoch);
     put_u32(out, h.sequence);
     put_all(out, payload);
+    put_all(out, filler(kTag, 0x7Au));  // 태그 자리. 값은 보지 않는다
     return out;
 }
 
@@ -214,7 +214,7 @@ TEST_CASE("packet: header golden bytes match the 4.1 offsets in big-endian", "[p
 
     const auto bytes = serialize_header(h);
     const Bytes expected = hex({0x53, 0x41, 0x4E, 0x47,  // magic "SANG"
-                                0x01,                    // version
+                                0x02,                    // version
                                 0x04,                    // type
                                 0x01, 0x64,              // payload_length
                                 0x11, 0x22, 0x33, 0x44,  // peer_id
@@ -230,7 +230,7 @@ TEST_CASE("packet: the first four bytes of a default header are 53 41 4E 47", "[
     CHECK(bytes[1] == std::byte{0x41});
     CHECK(bytes[2] == std::byte{0x4E});
     CHECK(bytes[3] == std::byte{0x47});
-    CHECK(bytes[4] == std::byte{0x01});  // 기본 version 도 3장 값이다
+    CHECK(bytes[4] == std::byte{0x02});  // 기본 version 도 3장 값이다
 }
 
 TEST_CASE("packet: header round-trips through serialize and deserialize", "[packet]") {
@@ -261,7 +261,7 @@ TEST_CASE("packet: deserialize_header needs 20 bytes and ignores what follows", 
     CHECK(h->magic == kMagic);
     CHECK(h->version == kVersion);
     CHECK(h->type == kKeepalive);
-    CHECK(h->payload_length == 5);
+    CHECK(h->payload_length == 5 + kTag);
     CHECK(h->peer_id == 0x11223344u);
     CHECK(h->session_epoch == 0x55667788u);
     CHECK(h->sequence == 0x99AABBCCu);
@@ -288,22 +288,30 @@ std::vector<CommonCase> make_common_cases() {
         cases.push_back({why, std::move(d), e});
     };
 
-    // --- 1. 길이 >= 20 ---
+    // --- 1. 길이 >= 20 + 16 ---
     bad("empty datagram", Bytes{}, PacketError::kShort);
     {
         Bytes d = typed(kKeepalive, {});
-        d.pop_back();
+        d.resize(kHeader - 1);
         bad("19 bytes", d, PacketError::kShort);
     }
     {
-        // 19바이트인데 magic 도 틀리다. 1번이 이긴다.
+        // 헤더는 다 있지만 태그 자리가 하나 모자란다. 길이 필드도 그 길이에 맞춘다.
+        RawHeader h;
+        h.payload_length = static_cast<unsigned>(kTag - 1);
+        Bytes d = datagram(h, {});
+        d.pop_back();
+        bad("35 bytes: a header and one byte short of a tag", d, PacketError::kShort);
+    }
+    {
+        // 35바이트인데 magic 도 틀리다. 1번이 이긴다.
         RawHeader h;
         h.magic = 0;
         Bytes d = datagram(h, {});
         d.pop_back();
-        bad("19 bytes with a bad magic is short first", d, PacketError::kShort);
+        bad("35 bytes with a bad magic is short first", d, PacketError::kShort);
     }
-    ok("exactly 20 bytes keepalive", typed(kKeepalive, {}));
+    ok("exactly 36 bytes keepalive", typed(kKeepalive, {}));
 
     // --- 2. magic ---
     for (const std::uint32_t magic : {0x00000000u, 0x53414E46u, 0x534E4147u, 0x474E4153u, 0xD3414E47u}) {
@@ -314,12 +322,12 @@ std::vector<CommonCase> make_common_cases() {
     {
         RawHeader h;
         h.magic = 0x53414E48u;
-        h.version = 0x02;
+        h.version = 0x03;
         bad("bad magic and bad version is magic first", datagram(h, {}), PacketError::kMagic);
     }
 
     // --- 3. version ---
-    for (const unsigned version : {0x00u, 0x02u, 0xFFu}) {
+    for (const unsigned version : {0x00u, 0x01u, 0x03u, 0xFFu}) {
         RawHeader h;
         h.version = version;
         bad("version differs", datagram(h, {}), PacketError::kVersion);
@@ -351,13 +359,13 @@ std::vector<CommonCase> make_common_cases() {
     {
         RawHeader h;
         h.type = kPing;
-        h.payload_length = 7;
+        h.payload_length = static_cast<unsigned>(8 + kTag - 1);
         bad("payload_length one short of the real payload", datagram(h, filler(8)), PacketError::kLength);
     }
     {
         RawHeader h;
         h.type = kPing;
-        h.payload_length = 9;
+        h.payload_length = static_cast<unsigned>(8 + kTag + 1);
         bad("payload_length one over the real payload", datagram(h, filler(8)), PacketError::kLength);
     }
     {
@@ -370,7 +378,7 @@ std::vector<CommonCase> make_common_cases() {
         // 길이 필드와 실제가 어긋나고 타입별 길이도 틀리다. 5번이 이긴다.
         RawHeader h;
         h.type = kHello;
-        h.payload_length = 20;
+        h.payload_length = static_cast<unsigned>(20 + kTag);
         bad("bad length and bad type length is length first", datagram(h, filler(3)), PacketError::kLength);
     }
 
@@ -386,8 +394,8 @@ std::vector<CommonCase> make_common_cases() {
     bad("data 0", typed(kData, {}), PacketError::kTypeLength);
     bad("data 19", typed(kData, filler(19)), PacketError::kTypeLength);
     ok("data 20", typed(kData, filler(20)));
-    ok("data 1452", typed(kData, filler(1452)));
-    bad("data 1453", typed(kData, filler(1453)), PacketError::kTypeLength);
+    ok("data 1436", typed(kData, filler(1436)));
+    bad("data 1437", typed(kData, filler(1437)), PacketError::kTypeLength);
     for (const unsigned type : {kPing, kPong}) {
         bad("ping-sized 7", typed(type, filler(7)), PacketError::kTypeLength);
         ok("ping-sized 8", typed(type, filler(8)));
@@ -404,7 +412,7 @@ std::vector<CommonCase> make_common_cases() {
     bad("roster 266", typed(kRoster, filler(266)), PacketError::kTypeLength);
 
     // 6번은 1번이 보지 않는 큰 쪽도 막는다. MAX_DATAGRAM 을 넘는 것은 수신 루프가 먼저 버린다.
-    bad("data 1453 with 1473 bytes in total", typed(kData, filler(1453)), PacketError::kTypeLength);
+    bad("data 1437 with 1473 bytes in total", typed(kData, filler(1437)), PacketError::kTypeLength);
 
     // 헤더 필드가 판정에 끼지 않는 것. peer_id, epoch, sequence 가 0 이어도 통과한다.
     {
@@ -460,7 +468,7 @@ TEST_CASE("packet: check_common returns the parsed header fields", "[packet]") {
     CHECK(r.header.peer_id == 0xCAFEBABEu);
     CHECK(r.header.session_epoch == 0x00000001u);
     CHECK(r.header.sequence == 0xFFFFFFFFu);
-    CHECK(r.header.payload_length == 8);
+    CHECK(r.header.payload_length == 8 + kTag);
 }
 
 TEST_CASE("packet: is_known_type accepts exactly 0x01..0x08", "[packet]") {
@@ -478,7 +486,7 @@ TEST_CASE("packet: payload_length_ok table over every type and length up to 1500
     };
     const std::vector<Range> table = {
         {PacketType::kHello, 20, 20},  {PacketType::kHelloAck, 20, 20},
-        {PacketType::kKeepalive, 0, 0}, {PacketType::kData, 20, 1452},
+        {PacketType::kKeepalive, 0, 0}, {PacketType::kData, 20, 1436},
         {PacketType::kPing, 8, 8},     {PacketType::kPong, 8, 8},
         {PacketType::kClose, 1, 1},    {PacketType::kRoster, 16, 265},
     };
@@ -491,56 +499,6 @@ TEST_CASE("packet: payload_length_ok table over every type and length up to 1500
     // 목록 밖의 값으로 만든 타입은 어떤 길이도 허용하지 않는다.
     CHECK_FALSE(payload_length_ok(static_cast<PacketType>(0x09), 0));
     CHECK_FALSE(payload_length_ok(static_cast<PacketType>(0x00), 20));
-}
-
-// ============================================================================
-// build_packet
-// ============================================================================
-
-TEST_CASE("packet: build_packet writes header then payload and passes check_common", "[packet]") {
-    const Bytes payload = filler(8, 0x5A);
-    std::array<std::byte, 64> out{};
-    const HeaderFields fields{0x01020304u, 0x05060708u, 0x090A0B0Cu};
-    const std::size_t n = build_packet(PacketType::kPing, fields, view(payload), out);
-    REQUIRE(n == 28);
-
-    RawHeader h;
-    h.type = kPing;
-    h.peer_id = 0x01020304u;
-    h.session_epoch = 0x05060708u;
-    h.sequence = 0x090A0B0Cu;
-    const Bytes expected = datagram(h, payload);
-    CHECK(Bytes(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(n)) == expected);
-
-    const auto r = check_common(std::span<const std::byte>(out.data(), n));
-    CHECK(r.ok());
-}
-
-TEST_CASE("packet: build_packet refuses a payload the type does not allow", "[packet]") {
-    std::array<std::byte, 1600> out{};
-    out.fill(std::byte{0x77});
-    const HeaderFields fields{};
-    CHECK(build_packet(PacketType::kHello, fields, view(filler(19)), out) == 0);
-    CHECK(build_packet(PacketType::kKeepalive, fields, view(filler(1)), out) == 0);
-    CHECK(build_packet(PacketType::kData, fields, view(filler(1453)), out) == 0);
-    CHECK(build_packet(PacketType::kData, fields, view(filler(19)), out) == 0);
-    CHECK(build_packet(static_cast<PacketType>(0x09), fields, view(Bytes{}), out) == 0);
-    for (const auto b : out) {
-        REQUIRE(b == std::byte{0x77});  // 아무것도 쓰지 않았다
-    }
-    CHECK(build_packet(PacketType::kData, fields, view(filler(1452)), out) == 1472);
-    CHECK(build_packet(PacketType::kKeepalive, fields, view(Bytes{}), out) == 20);
-}
-
-TEST_CASE("packet: build_packet refuses an output buffer one byte too small", "[packet]") {
-    std::array<std::byte, 27> small{};
-    small.fill(std::byte{0x77});
-    CHECK(build_packet(PacketType::kPing, HeaderFields{}, view(filler(8)), small) == 0);
-    for (const auto b : small) {
-        REQUIRE(b == std::byte{0x77});
-    }
-    std::array<std::byte, 28> exact{};
-    CHECK(build_packet(PacketType::kPing, HeaderFields{}, view(filler(8)), exact) == 28);
 }
 
 // ============================================================================

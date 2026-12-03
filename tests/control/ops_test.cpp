@@ -90,14 +90,14 @@ constexpr std::string_view kNotReady =
 
 constexpr std::string_view kReady =
     "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\",\"ready\":true,"
-    "\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":250,\"candidates\":["
+    "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":250,\"candidates\":["
     "{\"ip\":\"192.168.0.10\",\"port\":51234,\"kind\":\"local\"},"
     "{\"ip\":\"203.0.113.5\",\"port\":40000,\"kind\":\"reflexive\"}]}],\"ok\":true}";
 
 constexpr std::string_view kHostReport =
     "{\"expires_in_s\":120,\"released\":[5],\"confirmed\":[7],\"peers\":["
     "{\"peer_id\":7,\"virtual_ip\":\"10.100.0.2\",\"name\":\"Bob\",\"ready\":true,"
-    "\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":["
+    "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":["
     "{\"ip\":\"198.51.100.7\",\"port\":3478,\"kind\":\"reflexive\"}]},"
     "{\"peer_id\":8,\"virtual_ip\":\"10.100.0.3\",\"name\":\"carol\",\"ready\":false}],\"ok\":true}";
 
@@ -302,6 +302,7 @@ TEST_CASE("control_ops: get_peers not-ready table", "[control][ops]") {
                  {"\"ready\":false}", "\"ready\":false,\"candidates\":[]}", T, kTr, "4.5: field set; candidates before ready"},
                  {"\"ready\":false}", "\"ready\":false,\"punch_delay_ms\":1000}", T, kTr, "4.5: field set; delay before ready"},
                  {"\"ready\":false}", "\"ready\":false,\"elapsed_since_ready_ms\":0}", T, kTr, "4.5: field set; elapsed before ready"},
+                 {"\"ready\":false}", "\"ready\":false,\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\"}", T, kTr, "4.5: field set; public_key before ready"},
                  {"\"ready\":false}", "\"ready\":0}", T, kTr, "element ready is an integer"},
                  {"{\"ready\":false,", "{\"ready\":\"false\",", T, kTr, "top ready is a string"},
                  {"\"peer_id\":7", "\"peer_id\":0", T, kTr, "2.2: zero"},
@@ -355,9 +356,15 @@ TEST_CASE("control_ops: get_peers ready table", "[control][ops]") {
                  {"\"punch_delay_ms\":1000", "\"punch_delay_ms\":0", S, kOk, "zero delay"},
                  {"\"kind\":\"local\"}", "\"kind\":\"local\",\"extra\":true}", S, kOk, "unknown key in a candidate"},
 
-                 {"\"ready\":true,\"punch", "\"ready\":false,\"punch", T, kTr, "4.5: field set; ready-only fields on not ready"},
+                 {"\"ready\":true,\"public_key", "\"ready\":false,\"public_key", T, kTr, "4.5: field set; ready-only fields on not ready"},
                  {"{\"ready\":true,\"peers\"", "{\"ready\":false,\"peers\"", T, kTr, "4.5: top ready must match"},
                  {"\"punch_delay_ms\":1000,", "", T, kTr, "missing punch_delay_ms"},
+                 {"\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",", "", T, kTr, "4.4: missing public_key"},
+                 {"\"public_key\":\"de9e", "\"public_key\":\"DE9E", T, kTr, "4.4: public_key is lower case"},
+                 {"\"public_key\":\"de9e", "\"public_key\":\"e9e", T, kTr, "4.4: public_key of 63 characters"},
+                 {"\"public_key\":\"de9e", "\"public_key\":\"0de9e", T, kTr, "4.4: public_key of 65 characters"},
+                 {"\"public_key\":\"de9e", "\"public_key\":\"g09e", T, kTr, "4.4: public_key outside hex"},
+                 {"\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\"", "\"public_key\":7", T, kTr, "4.4: public_key is not a string"},
                  {"\"elapsed_since_ready_ms\":250,", "", T, kTr, "missing elapsed"},
                  {",\"candidates\":[{\"ip\":\"192.168.0.10\",\"port\":51234,\"kind\":\"local\"},"
                   "{\"ip\":\"203.0.113.5\",\"port\":40000,\"kind\":\"reflexive\"}]",
@@ -397,13 +404,14 @@ TEST_CASE("control_ops: get_peers values", "[control][ops]") {
     CHECK(p.ready);
     CHECK(p.punch_delay_ms == 1000u);
     CHECK(p.elapsed_since_ready_ms == 250);
+    CHECK(sangtachi::control::format_public_key(p.public_key) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
     REQUIRE(p.candidates.size() == 2);
     CHECK(p.candidates[0] == Candidate{*Endpoint::parse("192.168.0.10:51234"), CandidateKind::kLocal});
     CHECK(p.candidates[1] == Candidate{*Endpoint::parse("203.0.113.5:40000"), CandidateKind::kReflexive});
 
     // 9개 목록은 형 위반이 아니다.
     std::string nine = "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\",\"ready\":true,"
-                       "\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":[";
+                       "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,\"candidates\":[";
     for (int i = 1; i <= 9; ++i) {
         nine += (i > 1 ? "," : "");
         nine += "{\"ip\":\"10.0.0." + std::to_string(i) + "\",\"port\":1000,\"kind\":\"local\"}";
@@ -553,10 +561,16 @@ TEST_CASE("control_ops: request bodies", "[control][ops]") {
         {*Endpoint::parse("192.168.0.10:51234"), CandidateKind::kLocal},
         {*Endpoint::parse("203.0.113.5:40000"), CandidateKind::kReflexive},
     };
-    CHECK(register_candidate_body(kRoom, 4294967295u, token(), cands) ==
+    // 4.4 public_key. 소문자 16진수 64자다.
+    sangtachi::tunnel::PublicKey key{};
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        key[i] = static_cast<std::byte>(i * 8 + 0x0A);
+    }
+    CHECK(register_candidate_body(kRoom, 4294967295u, token(), cands, key) ==
           "{\"room_id\":\"ABCDEF\",\"peer_id\":4294967295,\"peer_token\":\"0123456789abcdef0123456789abcdef\","
           "\"candidates\":[{\"ip\":\"192.168.0.10\",\"port\":51234,\"kind\":\"local\"},"
-          "{\"ip\":\"203.0.113.5\",\"port\":40000,\"kind\":\"reflexive\"}]}");
+          "{\"ip\":\"203.0.113.5\",\"port\":40000,\"kind\":\"reflexive\"}],"
+          "\"public_key\":\"0a121a222a323a424a525a626a727a828a929aa2aab2bac2cad2dae2eaf2fa02\"}");
 
     CHECK(get_peers_body(kRoom, 7, token()) ==
           "{\"room_id\":\"ABCDEF\",\"peer_id\":7,\"peer_token\":\"0123456789abcdef0123456789abcdef\"}");
@@ -606,12 +620,12 @@ TEST_CASE("control_ops: request bodies refuse what the server would reject", "[c
     const std::vector<Candidate> none;
     const std::vector<Candidate> eight(8, one);
     const std::vector<Candidate> nine(9, one);
-    CHECK_FALSE(register_candidate_body(kRoom, 7, token(), none).has_value());
-    CHECK(register_candidate_body(kRoom, 7, token(), eight).has_value());
-    CHECK_FALSE(register_candidate_body(kRoom, 7, token(), nine).has_value());
+    CHECK_FALSE(register_candidate_body(kRoom, 7, token(), none, {}).has_value());
+    CHECK(register_candidate_body(kRoom, 7, token(), eight, {}).has_value());
+    CHECK_FALSE(register_candidate_body(kRoom, 7, token(), nine, {}).has_value());
     // 포트 0 은 서버의 위생 거부이고 형 위반이 아니다. 보낸다.
     const Candidate zero{Endpoint(0x0A000001u, 0), CandidateKind::kLocal};
-    CHECK(register_candidate_body(kRoom, 7, token(), std::vector<Candidate>{zero}).has_value());
+    CHECK(register_candidate_body(kRoom, 7, token(), std::vector<Candidate>{zero}, {}).has_value());
 
     // 4.6: MAX_PEERS - 1 이하.
     const std::uint32_t max_ids[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -902,7 +916,7 @@ TEST_CASE("control_ops: type check covers every candidate before the limit", "[c
     for (const auto ninth : bad_ninth) {
         INFO("ninth=" << ninth);
         const std::string get = "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\","
-                                "\"ready\":true,\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
+                                "\"ready\":true,\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
                                 "\"candidates\":[" + list_with(ninth) + "]}],\"ok\":true}";
         const auto g = interpret_get_peers(respond(get), kSelf, kNoSubnets);
         CHECK(g.outcome == T);
@@ -910,7 +924,7 @@ TEST_CASE("control_ops: type check covers every candidate before the limit", "[c
 
         const std::string host = "{\"expires_in_s\":120,\"released\":[],\"confirmed\":[],\"peers\":["
                                  "{\"peer_id\":7,\"virtual_ip\":\"10.100.0.2\",\"name\":\"Bob\",\"ready\":true,"
-                                 "\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
+                                 "\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
                                  "\"candidates\":[" + list_with(ninth) + "]}],\"ok\":true}";
         const auto h = interpret_host_report(respond(host), kSelf, kNoSubnets);
         CHECK(h.outcome == T);
@@ -918,7 +932,7 @@ TEST_CASE("control_ops: type check covers every candidate before the limit", "[c
     }
     // 대조군: 9번째가 형으로 맞으면 성공이고 위생이 앞의 8개를 남긴다.
     const std::string good = "{\"ready\":true,\"peers\":[{\"peer_id\":7,\"virtual_ip\":\"10.100.0.1\",\"name\":\"Alice\","
-                             "\"ready\":true,\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
+                             "\"ready\":true,\"public_key\":\"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f\",\"punch_delay_ms\":1000,\"elapsed_since_ready_ms\":0,"
                              "\"candidates\":[" + list_with(ok_ninth) + "]}],\"ok\":true}";
     const auto g = interpret_get_peers(respond(good), kSelf, kNoSubnets);
     REQUIRE(g.value);

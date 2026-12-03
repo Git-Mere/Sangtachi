@@ -13,10 +13,11 @@ namespace sangtachi::protocol {
 // --- 3장 상수 블록. 줄 순서와 이름이 그 블록과 같다 ---
 
 inline constexpr std::uint32_t kTunnelMagic = 0x53414E47;  // "SANG"
-inline constexpr std::uint8_t kTunnelVersion = 0x01;
+inline constexpr std::uint8_t kTunnelVersion = 0x02;
 inline constexpr std::size_t kHeaderSize = 20;
-inline constexpr std::size_t kMaxInner = 1452;
-inline constexpr std::size_t kMaxDatagram = kHeaderSize + kMaxInner;  // 1472
+inline constexpr std::size_t kTagSize = 16;
+inline constexpr std::size_t kMaxInner = 1436;
+inline constexpr std::size_t kMaxDatagram = kHeaderSize + kMaxInner + kTagSize;  // 1472
 inline constexpr std::uint32_t kStunCookie = 0x2112A442;  // RFC 5389
 inline constexpr std::size_t kMaxCandidates = 8;
 inline constexpr std::size_t kMaxPeers = 10;  // 한 방의 인원. 5.7 ROSTER 의 상한이기도 하다

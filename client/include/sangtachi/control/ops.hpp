@@ -41,11 +41,12 @@
 // | `ready` | JSON 불 | 4.5 |
 // | `peers` | 배열, 길이 `MAX_PEERS - 1` 이하, `peer_id` 중복 없음 | 4.5, 2.2 방 안 유일 |
 // | `peers` 원소의 `name` | JSON 문자열이고 2.7 의 형식(tunnel::is_valid_name). 받은 그대로 두고 대소문자를 바꾸지 않는다 | 3.5 의 7, 4.5 |
-// | `peers` 원소의 필드 집합 | `ready` 가 거짓이면 `punch_delay_ms`·`elapsed_since_ready_ms`·`candidates` 가 없어야 하고, 참이면 셋 다 있어야 한다 | 4.5 "원소의 필드 집합은 `ready` 가 가른다" |
+// | `peers` 원소의 필드 집합 | `ready` 가 거짓이면 `punch_delay_ms`·`elapsed_since_ready_ms`·`candidates`·`public_key` 가 없어야 하고, 참이면 넷 다 있어야 한다 | 4.5 "원소의 필드 집합은 `ready` 가 가른다" |
 // | `get_peers` 의 `ready` | `peers` 에 `ready` 인 원소가 하나라도 있는 것과 같아야 한다 | 4.5 |
 // | `punch_delay_ms` | JSON 정수, 0 이상 4294967295 이하 | 4.5 |
 // | `elapsed_since_ready_ms` | JSON 정수, 0 이상 | 4.5 |
 // | `candidates` | 배열. 형 검사에서는 길이를 보지 않는다. 빈 배열도 받는다 | 아래, protocol.md 10.1 |
+// | `public_key` | 소문자 16진수 64자 | 4.4, protocol.md 4.6 키 |
 // | 후보 원소 | `ip` 점 십진 IPv4, `port` JSON 정수 0~65535, `kind` 가 `"local"` 또는 `"reflexive"` | 4.4 형 위반 행 |
 // | `released`, `confirmed` | 배열, 길이 `MAX_PEERS - 1` 이하 | 4.6 |
 //
@@ -70,6 +71,7 @@
 #include "sangtachi/control/json.hpp"
 #include "sangtachi/log.hpp"
 #include "sangtachi/network/endpoint.hpp"
+#include "sangtachi/tunnel/crypto.hpp"
 
 #include <array>
 #include <cstddef>
@@ -136,6 +138,9 @@ enum class CandidateKind : std::uint8_t {
 
 [[nodiscard]] std::string_view to_token(CandidateKind kind) noexcept;
 
+// 4.4 `public_key` 의 와이어 형식. 소문자 16진수 64자다.
+[[nodiscard]] std::string format_public_key(const tunnel::PublicKey& key);
+
 struct Candidate {
     network::Endpoint endpoint;
     CandidateKind kind = CandidateKind::kLocal;
@@ -162,7 +167,7 @@ struct Candidate {
                                                         std::string_view name);
 [[nodiscard]] std::optional<std::string> register_candidate_body(
     std::string_view room_id, std::uint32_t peer_id, const PeerToken& token,
-    std::span<const Candidate> candidates);
+    std::span<const Candidate> candidates, const tunnel::PublicKey& public_key);
 [[nodiscard]] std::optional<std::string> get_peers_body(std::string_view room_id,
                                                         std::uint32_t peer_id,
                                                         const PeerToken& token);
@@ -258,6 +263,7 @@ struct PeerView {
     std::uint32_t punch_delay_ms = 0;
     std::int64_t elapsed_since_ready_ms = 0;
     std::vector<Candidate> candidates;  // protocol.md 10.1 위생 뒤. 최대 MAX_CANDIDATES 개
+    tunnel::PublicKey public_key{};     // 그 피어의 이 참가 공개키 (protocol.md 4.6 키)
 };
 
 // 4.5.

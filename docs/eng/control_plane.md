@@ -59,7 +59,7 @@ report has to state this limit next to the tunnel-side limit.
 
 | Assumption | Content | Consequence |
 |------|------|------|
-| The server is trusted | The client checks only that the server is ours, with the pinned public key (3.6 TLS). It uses the peer candidates and virtual IP returned by that server without verification. Candidate hygiene (`protocol.md` 10.1 Candidate Collection and Hygiene) is applied separately by the client, but that is a format check, not an authenticity check | A malicious server can insert arbitrary candidates and use the client as a **reflector** that sends packets to a third party every 200ms. The upper bound on that reflection is stated by `protocol.md` section 2 Security Model. Read "Inserting a reflection candidate" below with this row |
+| The server is trusted | The client checks only that the server is ours, with the pinned public key (3.6 TLS). It uses the peer candidates, virtual IP, and public key returned by that server without verification. Candidate hygiene (`protocol.md` 10.1 Candidate Collection and Hygiene) is applied separately by the client, but that is a format check, not an authenticity check. There is no procedure for people to compare the two public keys ([ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md)) | A malicious server can insert arbitrary candidates and use the client as a **reflector** that sends packets to a third party every 200ms. The upper bound on that reflection is stated by `protocol.md` section 2 Security Model. Read "Inserting a reflection candidate" below with this row. By swapping in a public key it becomes a man in the middle on the tunnel and can read and change game traffic (`protocol.md` section 2) |
 | `room_id` is the only secret | Joining a room needs only a `room_id`. The host passes it to the participant over another channel | Any caller who knows the `room_id` can join, take a seat, and raise a join request to the host. Before the host accepts, it does not receive the host's candidates and does not become the game peer (4.6 Accept and Reject). The seat stays taken until the host rejects or the approval window passes, and meanwhile the real participant can receive `room_full`. The host locks the room to stop new joins |
 | An on-path observer exists | The path is TLS, so the observer cannot read the body. What it sees is the client and server addresses and the time and size of requests | The body's `room_id`, `peer_token`, and endpoints do not leak on the path. The pin authenticates the server, so a man in the middle impersonating the server on the path is blocked too. If the client holding the pin is replaced, this assumption breaks |
 | `peer_token` is an authentication secret used only within one join | It is issued at join time and discarded when that join ends. It is never written outside the process ([`architecture.md`](architecture.md) 3.5 Startup Inputs) | TLS protects it from an on-path observer. What this token blocks is a third party who knows only the `room_id` impersonating an already joined peer and changing that peer's candidates (4.4), or impersonating the host and deleting someone else's slot (4.6) |
@@ -101,6 +101,7 @@ contracts are met. That document owns the contract text, and it is not copied he
 | 5. Store and deliver only what passes candidate hygiene | The hygiene case table of 4.4 `register_candidate` |
 | 6. Deliver the peer's virtual IP | 4.5 `get_peers`, 4.6 `host_report` |
 | 7. `peer_id` is CSPRNG 32-bit | 2.2 `peer_id` |
+| 8. Deliver the public key unchanged to the other side of a ready pair | 4.4 `register_candidate`, the element fields of 4.5 `get_peers`, 6.3 items |
 
 ---
 
@@ -733,6 +734,10 @@ append. Call it twice and the second list remains.
 | `peer_id` | uint32 | Yes |
 | `peer_token` | 32-character hex | Yes |
 | `candidates` | array | Yes. Length 1 or more, `MAX_CANDIDATES` (8) or less |
+| `public_key` | 64 lowercase hex characters | Yes. The 32-byte X25519 public key of this join ([`protocol.md`](protocol.md) 4.6 Keys and Sealing) |
+
+**`public_key` is checked for format only.** If it is not a string or not 64 lowercase hex characters, the whole request is `bad_request`. It is checked
+before the store is read (step 1 of 7.3 Operation Processing Order). Values such as low-order points are judged by the client when it builds the pair keys. Like the candidates, it is **replaced as a whole**.
 
 Candidate element:
 
@@ -863,10 +868,11 @@ repeated here.
 | `punch_delay_ms` | integer | The value written to that pair. Present only when `ready` is true |
 | `elapsed_since_ready_ms` | integer 0 or more | From the moment that pair's ready was written to the moment this response is built. Present only when `ready` is true. How it is computed is in 7.4 |
 | `candidates` | array | Same element type as 4.4 `register_candidate`. In stored order. Present only when `ready` is true |
+| `public_key` | 64 lowercase hex characters | The public key that peer registered in 4.4, unchanged. Present only when `ready` is true |
 
 **The field set of an element is decided by `ready`.** With no `PAIR#`, it is the four fields
 `peer_id`, `virtual_ip`, `name`, `ready: false`. If it exists, `punch_delay_ms`, `elapsed_since_ready_ms`,
-and `candidates` are added. The case table is `FIELD_SETS` in
+`candidates`, and `public_key` are added. The case table is `FIELD_SETS` in
 [`test_get_peers.py`](../../control-server/tests/test_get_peers.py).
 
 > **Why.** Handing over candidates before ready would let the client start punching without the
@@ -1374,7 +1380,7 @@ count is at most `1 + MAX_PEERS × 3 + (MAX_PEERS - 1)` (one `ROOM`, a `PEER#`, 
 |------|------|-----|
 | `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `locked`, `ttl` | Room. The first `expires_at_ms` is `now + ROOM_LEASE_S * 1000` of `create_room`, and `host_report` pushes it (4.6). `locked` is a bool and `host_report` writes it. `create_room` does not write it |
 | `PAIR#<lo>-<hi>` | `ready_at_wall_ms`, `ready_at_mono_ns`, `ready_boot_id`, `punch_delay_ms`, `ttl` | Ready state of a pair. `lo` and `hi` are the two `peer_id`s placed in ascending numeric order and written in decimal. `9` comes before `10`. 7.4 Clocks uses the three values |
-| `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates` (list), `client_nonce`, `joined_at_ms`, `ttl` | Peer. `peer_id` is written in decimal in `sk`. `peer_token` is the raw value (2.3). `name` is as registered (2.7). `candidates` is not written before the first `register_candidate` |
+| `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates` (list), `public_key`, `client_nonce`, `joined_at_ms`, `ttl` | Peer. `peer_id` is written in decimal in `sk`. `peer_token` is the raw value (2.3). `name` is as registered (2.7). `candidates` and `public_key` are not written before the first `register_candidate` |
 | `VIP#<virtual_ip>` | `peer_id`, `ttl` | Virtual IP claim marker. `<virtual_ip>` is dotted-decimal |
 | `NAME#<name key>` | `peer_id`, `ttl` | Display name claim marker. `<name key>` is the name converted to ASCII lowercase (2.7). Only a name that passed the 2.7 format check becomes a key, so a key is 1-16 characters of `[a-z0-9_]`, and a key read from the store outside that is treated as an `sk` not in the item table. Reclaim finds this item by `peer_id` (4.6) |
 | (pk = `NONCE#<client_nonce>`, sk = `NONCE`) | `room_id`, `peer_id`, `ttl` | Idempotency key → room and peer mapping. **The pk is the nonce, not the room** |
@@ -1395,7 +1401,7 @@ the `host_report` renewal (table below).
 |------|------|------|
 | `create_room` | Transaction: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<host name key>` put, `NONCE#` put | **All five puts carry `attribute_not_exists(pk)`.** A `ROOM` failure is a `room_id` collision → redraw (2.1). A `NONCE#` failure means the same nonce arrived concurrently, so read again and return that result. `PEER#`, `VIP#`, and `NAME#` cannot exist without `ROOM`, so a failure there means the store deleted only part of an earlier room's items. That is `internal` and there is no redraw |
 | `join_room` new join | Per chosen address, a transaction: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<name key>` put, `PEER#<peer_id>` put, `NONCE#` put | `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)` on `ROOM`. This blocks the race where the room expires, is deleted, or is locked between the prior read and the write. `attribute_not_exists(pk)` on `VIP#`, `NAME#`, `PEER#`, and `NONCE#` each. Failure handling is in the cancellation reason table below |
-| `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. Failure is `unauthorized`. It is the case where that peer was reclaimed after the token check (4.6 server reclaim) |
+| `register_candidate` | `PEER#` update: `candidates = :list, public_key = :key` | `attribute_exists(pk) AND peer_token = :t`. Failure is `unauthorized`. It is the case where that peer was reclaimed after the token check (4.6 server reclaim) |
 | `host_report` reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, delete the `PAIR#` items that peer is part of, `NONCE#<that peer's client_nonce>` delete | **`attribute_exists(pk)` on `PEER#` only.** If that condition fails, the target was already gone and is not put into `released` (4.6). The rest are unconditional deletes. A peer that left before confirmation has no `PAIR#` at all, and conditioning on it would cancel the whole reclaim. If `client_nonce` cannot be read, everything except `NONCE#` is deleted |
 | `host_report` reject | Per target, a transaction: `PAIR#<lo>-<hi>` **ConditionCheck**, and the same four deletes as the reclaim above (`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | The ConditionCheck is `attribute_not_exists(pk)`. **`PEER#` carries `attribute_exists(pk)`.** If either condition fails, nothing is deleted and it is not put into `released`. It is not an error (4.6). There is no `PAIR#`, so it is not deleted. If `client_nonce` cannot be read, only `NONCE#` is left out as in the reclaim above |
 | `host_report` server reclaim | Per target, a transaction: `PEER#<target>` delete, `VIP#<that peer's virtual_ip>` delete, delete the `NAME#` whose `peer_id` is that peer, `NONCE#<that peer's client_nonce>` delete | `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff` on `PEER#`. `:cutoff` is `now - JOIN_REGISTER_GRACE_S * 1000`. If the condition fails, the peer registered in the meantime or was already gone, so it is not put into `released`. A peer that had no candidates cannot have a `PAIR#`, so none is deleted |
@@ -1479,7 +1485,8 @@ are four exceptions.
 - If `locked` of `ROOM` is missing, it is false. It is a room made before the lock existed or never locked
 - If `candidates` of `PEER#` is missing, it is an empty list. It is a peer that has not registered
   candidates yet (`joined` of 5.3 Peer). This matches the delete condition of 4.6 server reclaim
-  treating `attribute_not_exists(candidates)` as empty
+  treating `attribute_not_exists(candidates)` as empty. The same peer also has no `public_key`. But if a peer for which a ready
+  element is built has no `public_key`, it cannot be decided and it is `internal`
 - The decision of 4.6 server reclaim does not end the request and skips only that peer
 - In the `departed` reclaim and the `reject` of 4.6 `host_report`, if only the target's `client_nonce` cannot be
   read, everything except `NONCE#` is deleted
@@ -2132,9 +2139,10 @@ all from [`protocol.md`](protocol.md) section 11 Timers; only the order is fixed
    Host: create_room; player: join_room
 2. [control] resolves DNS once. On failure, launch fails
 3. UDP socket bind, getsockname (protocol.md section 6)
-4. create_room or join_room. Print the room_id from the response to the console (the host passes it to the peer)
+4. Create this join's key pair (protocol.md 4.6). create_room or join_room. Print the room_id from the response to the console
+   (the host passes it to the peer)
 5. STUN (protocol.md section 13). Query both servers
-6. register_candidate. Local candidates + reflexive candidates. If more than 8, the client trims first.
+6. register_candidate. Local candidates + reflexive candidates, and the public key from step 4. If more than 8, the client trims first.
    The list order and trimming rule are the registered list of protocol.md 10.1
 7. Player: poll get_peers. Until that pair has ready: true and the peer has 1 or more candidates (4.5).
    **The polling interval and deadline are counted from the moment the success response of step 6
@@ -2143,7 +2151,8 @@ all from [`protocol.md`](protocol.md) section 11 Timers; only the order is fixed
    show it to a person as a join request. Put only peers the person accepted into the confirm of
    the next call (4.6 Accept and Reject). The server checks both sides' candidates (4.6 processing order step 3).
    It does not call get_peers
-8. Apply 10.1 hygiene again to the received candidates. If own peer_id appears, CONTROL_PLANE_EXCHANGE_FAILED
+8. Apply 10.1 hygiene again to the received candidates. If own peer_id appears, CONTROL_PLANE_EXCHANGE_FAILED.
+   Build that pair's keys from the received public key. If they cannot be built, that pair is CONTROL_PLANE_EXCHANGE_FAILED (protocol.md 4.6)
 9. Punch after max(0, punch_delay_ms - elapsed_since_ready_ms) (protocol.md 10.2)
 10. When a session ends, the host sends one host_report right away and puts that peer_id into departed (4.6)
 ```

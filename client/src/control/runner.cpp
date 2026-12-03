@@ -111,7 +111,7 @@ ControlRunner::ControlRunner(RunnerDeps deps, TimerSet& timers, Counters& counte
       counters_(counters),
       lobby_(deps_.nonce, deps_.name, deps_.clock,
              [this](std::span<const network::Endpoint> reflexive) { return collect(reflexive); },
-             deps_.retry_delay) {}
+             deps_.retry_delay, deps_.keys) {}
 
 CollectedCandidates ControlRunner::collect(std::span<const network::Endpoint> reflexive) {
     const auto& sources = deps_.candidate_sources;

@@ -53,7 +53,7 @@
 
 | 가정 | 내용 | 결과 |
 |------|------|------|
-| 서버를 신뢰한다 | 클라이언트는 고정한 공개키로 서버가 우리 서버인지만 확인한다(3.6 TLS). 그 서버가 돌려준 상대 후보와 가상 IP 는 검증 없이 쓴다. 후보 위생(`protocol.md` 10.1 후보 수집과 위생)은 클라이언트가 따로 적용하지만 그것은 형식 검사이고 진위 검사가 아니다 | 악의적 서버는 임의의 후보를 넣어 클라이언트를 제3자에게 200ms 마다 패킷을 보내는 **반사 도구**로 쓸 수 있다. 그 반사의 상한은 `protocol.md` 2장 보안 모델이 적는다. 아래 "반사 후보를 넣는 것" 을 같이 본다 |
+| 서버를 신뢰한다 | 클라이언트는 고정한 공개키로 서버가 우리 서버인지만 확인한다(3.6 TLS). 그 서버가 돌려준 상대 후보와 가상 IP 와 공개키는 검증 없이 쓴다. 후보 위생(`protocol.md` 10.1 후보 수집과 위생)은 클라이언트가 따로 적용하지만 그것은 형식 검사이고 진위 검사가 아니다. 두 공개키를 사람이 비교하는 확인 절차는 없다([ADR 0051](decisions/0051-스트레치-5-터널을-x25519-와-chacha20-poly1305-로-암호화하고-인증한다.md)) | 악의적 서버는 임의의 후보를 넣어 클라이언트를 제3자에게 200ms 마다 패킷을 보내는 **반사 도구**로 쓸 수 있다. 그 반사의 상한은 `protocol.md` 2장 보안 모델이 적는다. 아래 "반사 후보를 넣는 것" 을 같이 본다. 공개키를 바꿔 넣으면 터널의 중간자가 되어 게임 트래픽을 읽고 바꿀 수 있다(`protocol.md` 2장) |
 | `room_id` 가 유일한 비밀이다 | 방에 참가하는 데 필요한 것은 `room_id` 하나다. 호스트가 그것을 참가자에게 다른 채널로 전달한다 | `room_id` 를 아는 임의의 호출자가 참가해 자리를 선점하고 호스트에게 참가 요청을 띄운다. 호스트가 수락하기 전에는 호스트의 후보를 받지 못하고 게임 상대가 되지 못한다(4.6 수락과 거절). 호스트가 거절하거나 승인 창이 지날 때까지 그 자리는 차 있고, 그동안 진짜 참가자는 `room_full` 을 받을 수 있다. 호스트는 방을 잠가 새 참가를 막는다 |
 | 경로상 관측자가 있다 | TLS 라 관측자는 본문을 읽지 못한다. 보이는 것은 클라이언트와 서버의 주소, 요청의 시각과 크기다 | 본문의 `room_id`, `peer_token`, 엔드포인트는 경로로 새지 않는다. 고정값이 서버를 확인하므로 경로 위에서 서버를 사칭하는 중간자도 막힌다. 고정값을 담은 클라이언트가 바꿔치기되면 이 가정은 깨진다 |
 | `peer_token` 은 참가 안에서만 쓰는 인증 비밀이다 | 참가 시 발급하고 그 참가가 끝나면 버린다. 프로세스 밖으로 내보내지 않는다 ([`architecture.md`](architecture.md) 3.5 기동 입력) | 경로상 관측자에게서는 TLS 가 지킨다. 이 토큰이 막는 것은 `room_id` 만 아는 제3자가 이미 참가한 피어를 사칭해 그 피어의 후보를 바꾸거나(4.4), 호스트를 사칭해 남의 자리를 지우는 것이다(4.6) |
@@ -90,6 +90,7 @@
 | 5. 후보 위생 통과분만 저장·전달 | 4.4 `register_candidate` 의 위생 케이스 표 |
 | 6. 상대 가상 IP 전달 | 4.5 `get_peers`, 4.6 `host_report` |
 | 7. `peer_id` 는 CSPRNG 32비트 | 2.2 `peer_id` |
+| 8. 공개키를 바꾸지 않고 준비 완료 쌍의 상대에게 전달 | 4.4 `register_candidate`, 4.5 `get_peers` 의 원소 필드, 6.3 항목 |
 
 ---
 
@@ -637,6 +638,10 @@ Connection: close\r\n
 | `peer_id` | uint32 | 예 |
 | `peer_token` | 16진수 32자 | 예 |
 | `candidates` | 배열 | 예. 길이 1 이상 `MAX_CANDIDATES`(8) 이하 |
+| `public_key` | 소문자 16진수 64자 | 예. 이 참가의 X25519 공개키 32바이트([`protocol.md`](protocol.md) 4.6 키와 봉인) |
+
+**`public_key` 는 형식만 본다.** 문자열이 아니거나 소문자 16진수 64자가 아니면 요청 전체가 `bad_request` 다. 저장소를 읽기 전에
+본다(7.3 연산 처리 순서의 1번). 저차 점 같은 값의 판정은 클라이언트가 쌍 키를 만들 때 한다. 후보와 같이 **통째로 교체**한다.
 
 후보 원소:
 
@@ -755,9 +760,10 @@ Connection: close\r\n
 | `punch_delay_ms` | 정수 | 그 쌍에 기록된 값. `ready` 가 참일 때만 있다 |
 | `elapsed_since_ready_ms` | 정수 0 이상 | 그 쌍의 준비 완료 기록 시점부터 이 응답을 만드는 시점까지. `ready` 가 참일 때만 있다. 계산 방법은 7.4 |
 | `candidates` | 배열 | 4.4 `register_candidate` 와 같은 원소 형. 저장된 순서대로. `ready` 가 참일 때만 있다 |
+| `public_key` | 소문자 16진수 64자 | 그 피어가 4.4 로 등록한 공개키 그대로. `ready` 가 참일 때만 있다 |
 
 **원소의 필드 집합은 `ready` 가 가른다.** `PAIR#` 가 없으면 `peer_id`, `virtual_ip`, `name`,
-`ready: false` 넷이다. 있으면 거기에 `punch_delay_ms`, `elapsed_since_ready_ms`, `candidates` 가
+`ready: false` 넷이다. 있으면 거기에 `punch_delay_ms`, `elapsed_since_ready_ms`, `candidates`, `public_key` 가
 더해진다. 케이스 표는 [`test_get_peers.py`](../../control-server/tests/test_get_peers.py) 의
 `FIELD_SETS` 다.
 
@@ -1217,7 +1223,7 @@ HOST_REPORT_FULL_S` 이하일 때만 밀리므로(아래 처리 순서 4번), �
 |------|------|-----|
 | `ROOM` | `created_at_ms`, `expires_at_ms`, `host_peer_id`, `locked`, `ttl` | 방. 처음 `expires_at_ms` 는 `create_room` 의 `now + ROOM_LEASE_S * 1000` 이고 `host_report` 가 민다(4.6). `locked` 는 불이고 `host_report` 가 쓴다. `create_room` 은 쓰지 않는다 |
 | `PAIR#<lo>-<hi>` | `ready_at_wall_ms`, `ready_at_mono_ns`, `ready_boot_id`, `punch_delay_ms`, `ttl` | 쌍의 준비 완료. `lo` 와 `hi` 는 두 `peer_id` 를 수의 오름차순으로 놓고 10진수로 적는다. `9` 가 `10` 보다 앞이다. 7.4 시계가 세 값을 쓴다 |
-| `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates`(리스트), `client_nonce`, `joined_at_ms`, `ttl` | 피어. `peer_id` 는 `sk` 에서 10진수로 적는다. `peer_token` 은 원문이다(2.3). `name` 은 등록한 그대로다(2.7). `candidates` 는 첫 `register_candidate` 전에는 쓰지 않는다 |
+| `PEER#<peer_id>` | `peer_id`, `peer_token`, `virtual_ip`, `name`, `candidates`(리스트), `public_key`, `client_nonce`, `joined_at_ms`, `ttl` | 피어. `peer_id` 는 `sk` 에서 10진수로 적는다. `peer_token` 은 원문이다(2.3). `name` 은 등록한 그대로다(2.7). `candidates` 와 `public_key` 는 첫 `register_candidate` 전에는 쓰지 않는다 |
 | `VIP#<virtual_ip>` | `peer_id`, `ttl` | 가상 IP 선점 표식. `<virtual_ip>` 는 점 십진 |
 | `NAME#<이름 키>` | `peer_id`, `ttl` | 표시 이름 선점 표식. `<이름 키>` 는 이름을 ASCII 소문자로 바꾼 값이다(2.7). 2.7 의 형식 검사를 지난 이름만 키가 되므로 키는 `[a-z0-9_]` 의 1~16자이고, 저장소에서 읽은 키가 그 밖이면 항목 표에 없는 `sk` 로 본다. 회수는 `peer_id` 로 이 항목을 찾는다(4.6) |
 | (pk = `NONCE#<client_nonce>`, sk = `NONCE`) | `room_id`, `peer_id`, `ttl` | 멱등성 키 → 방과 피어 대응. **pk 가 방이 아니라 nonce 다** |
@@ -1235,7 +1241,7 @@ HOST_REPORT_FULL_S` 이하일 때만 밀리므로(아래 처리 순서 4번), �
 |------|------|------|
 | `create_room` | 트랜잭션: `ROOM` put, `PEER#host` put, `VIP#10.100.0.1` put, `NAME#<호스트 이름 키>` put, `NONCE#` put | **다섯 put 전부 `attribute_not_exists(pk)`** 다. `ROOM` 실패는 `room_id` 충돌 → 재추첨(2.1). `NONCE#` 실패는 동시에 같은 nonce 가 들어온 것이므로 다시 읽어 그 결과를 돌려준다. `PEER#`·`VIP#`·`NAME#` 는 `ROOM` 이 없으면 있을 수 없으므로 실패가 나면 저장소가 앞선 방의 항목을 일부만 지운 상태다. 그때는 `internal` 이고 재추첨하지 않는다 |
 | `join_room` 새 참가 | 고른 주소마다 트랜잭션: `ROOM` **ConditionCheck**, `VIP#<ip>` put, `NAME#<이름 키>` put, `PEER#<peer_id>` put, `NONCE#` put | `ROOM` 에 `attribute_exists(pk) AND expires_at_ms > :now AND (attribute_not_exists(locked) OR locked = :false)`. 사전 읽기와 쓰기 사이에 방이 만료되거나 삭제되거나 잠기는 경합을 막는다. `VIP#` 와 `NAME#` 와 `PEER#` 와 `NONCE#` 각각 `attribute_not_exists(pk)`. 실패 처리는 아래 취소 사유 표 |
-| `register_candidate` | `PEER#` update: `candidates = :list` | `attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 경우다(4.6 서버 회수) |
+| `register_candidate` | `PEER#` update: `candidates = :list, public_key = :key` | `attribute_exists(pk) AND peer_token = :t`. 실패는 `unauthorized` 다. 토큰 검사 뒤 그 피어가 회수된 경우다(4.6 서버 회수) |
 | `host_report` 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, 그 피어가 낀 `PAIR#` delete, `NONCE#<그 피어의 client_nonce>` delete | **`PEER#` 에만 `attribute_exists(pk)` 를 건다.** 그 조건이 실패하면 이미 없던 대상이고 `released` 에 담지 않는다(4.6). 나머지는 조건 없는 delete 다. 확인 전에 나간 피어는 `PAIR#` 가 아예 없고, 조건을 걸면 그 회수가 통째로 취소된다. `client_nonce` 를 읽을 수 없으면 `NONCE#` 만 빼고 지운다 |
 | `host_report` 거절 | 대상마다 트랜잭션: `PAIR#<lo>-<hi>` **ConditionCheck**, 그리고 위 회수와 같은 delete 넷(`PEER#`, `VIP#`, `NAME#`, `NONCE#`) | ConditionCheck 는 `attribute_not_exists(pk)` 다. **`PEER#` 에는 `attribute_exists(pk)` 를 건다.** 어느 조건이든 실패하면 지우지 않고 `released` 에 담지 않는다. 오류가 아니다(4.6). `PAIR#` 가 없으므로 그것을 지우지 않는다. `client_nonce` 를 읽을 수 없으면 위 회수처럼 `NONCE#` 만 뺀다 |
 | `host_report` 서버 회수 | 대상마다 트랜잭션: `PEER#<target>` delete, `VIP#<그 피어의 virtual_ip>` delete, `peer_id` 가 그 피어인 `NAME#` delete, `NONCE#<그 피어의 client_nonce>` delete | `PEER#` 에 `attribute_exists(pk) AND (attribute_not_exists(candidates) OR size(candidates) = :zero) AND joined_at_ms <= :cutoff`. `:cutoff` 는 `now - JOIN_REGISTER_GRACE_S * 1000` 이다. 조건이 실패하면 그 사이 등록했거나 이미 없는 것이므로 `released` 에 담지 않는다. 후보가 없던 피어는 `PAIR#` 가 있을 수 없으므로 지우지 않는다 |
@@ -1306,7 +1312,8 @@ HOST_REPORT_FULL_S` 이하일 때만 밀리므로(아래 처리 순서 4번), �
 - `ROOM` 의 `locked` 는 없으면 거짓이다. 잠금 전에 만든 방과 한 번도 잠그지 않은 방이다
 - `PEER#` 의 `candidates` 는 없으면 빈 목록이다. 아직 후보를 등록하지 않은 피어(5.3 피어의
   `joined`)다. 4.6 서버 회수의 삭제 조건이 `attribute_not_exists(candidates)` 를 빈 것으로 보는
-  것과 같다
+  것과 같다. `public_key` 도 같은 피어에게는 없다. 다만 준비 완료 원소를 만들 피어에게 `public_key` 가 없으면 판정 불가이고
+  `internal` 이다
 - 4.6 서버 회수의 판정은 요청을 끝내지 않고 그 피어만 건너뛴다
 - 4.6 `host_report` 의 `departed` 회수와 `reject` 거절에서 대상의 `client_nonce` 만 읽을 수 없으면 `NONCE#` 만 빼고
   지운다
@@ -1882,9 +1889,10 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
    호스트면 create_room, 플레이어면 join_room
 2. [control] 이 DNS 를 한 번 해석한다. 실패면 기동 실패
 3. UDP 소켓 bind, getsockname (protocol.md 6장)
-4. create_room 또는 join_room. 응답의 room_id 를 콘솔에 낸다 (host 는 이것을 상대에게 전한다)
+4. 이 참가의 키 쌍을 만든다 (protocol.md 4.6). create_room 또는 join_room. 응답의 room_id 를 콘솔에 낸다
+   (host 는 이것을 상대에게 전한다)
 5. STUN (protocol.md 13장). 두 서버에 질의한다
-6. register_candidate. 로컬 후보 + 반사 후보. 8개를 넘으면 클라이언트가 먼저 자른다.
+6. register_candidate. 로컬 후보 + 반사 후보와 4번의 공개키. 8개를 넘으면 클라이언트가 먼저 자른다.
    목록의 순서와 자르는 규칙은 protocol.md 10.1 의 등록 목록이다
 7. 플레이어: get_peers 폴링. 그 쌍의 ready: true 이고 상대 후보가 1개 이상일 때까지 (4.5).
    **폴링 간격과 마감은 6번의 성공 응답을 받은 시점부터 센다** (protocol.md 11장)
@@ -1892,7 +1900,8 @@ CloudWatch 의 1분 `Sum` 을 60 으로 나눈 값의 최대가 읽기 7.1 RCU/s
    참가 요청으로 사람에게 보인다. 사람이 수락한 상대만 다음 호출의 confirm 에 넣는다
    (4.6 수락과 거절). 양쪽 후보는 서버가 확인한다 (4.6 처리 순서 3번).
    get_peers 를 부르지 않는다
-8. 받은 후보에 10.1 위생을 다시 적용한다. 자신의 peer_id 가 보이면 CONTROL_PLANE_EXCHANGE_FAILED
+8. 받은 후보에 10.1 위생을 다시 적용한다. 자신의 peer_id 가 보이면 CONTROL_PLANE_EXCHANGE_FAILED.
+   받은 공개키로 그 쌍의 키를 만든다. 만들지 못하면 그 쌍은 CONTROL_PLANE_EXCHANGE_FAILED (protocol.md 4.6)
 9. max(0, punch_delay_ms - elapsed_since_ready_ms) 뒤 펀치 (protocol.md 10.2)
 10. 세션이 끝나면 호스트가 host_report 를 바로 한 번 보내 departed 에 그 peer_id 를 넣는다 (4.6)
 ```

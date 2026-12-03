@@ -67,7 +67,7 @@ TEST_CASE("synthetic: other sizes cut or pad the same layout", "[tunnel][send]")
         REQUIRE(be(p, 2, 2) == 20);
         REQUIRE(tunnel::check_inner_ipv4(p, kSrc, kDst) == tunnel::InnerError::kNone);
     }
-    for (const std::size_t size : {std::size_t{576}, std::size_t{1452}}) {
+    for (const std::size_t size : {std::size_t{576}, std::size_t{1436}}) {
         const auto p = make_synthetic(size, kSrc, kDst, 3, 9);
         REQUIRE(p.size() == size);
         REQUIRE(be(p, 2, 2) == size);
@@ -91,7 +91,7 @@ TEST_CASE("send args: the case table", "[tunnel][send]") {
         {" 1000", true, 1000, 100, std::nullopt},
         {" 5 576", true, 5, 576, std::nullopt},
         {" 5 20", true, 5, 20, std::nullopt},
-        {" 5 1452", true, 5, 1452, std::nullopt},
+        {" 5 1436", true, 5, 1436, std::nullopt},
         {" 5 10.100.0.3", true, 5, 100, 0x0A640003u},
         {" 5  576   10.100.0.3", true, 5, 576, 0x0A640003u},
         {"", false, 0, 0, std::nullopt},
@@ -100,7 +100,7 @@ TEST_CASE("send args: the case table", "[tunnel][send]") {
         {" x", false, 0, 0, std::nullopt},
         {" -1", false, 0, 0, std::nullopt},
         {" 5 19", false, 0, 0, std::nullopt},
-        {" 5 1453", false, 0, 0, std::nullopt},
+        {" 5 1437", false, 0, 0, std::nullopt},
         {" 5 10.100.0", false, 0, 0, std::nullopt},
         {" 5 10.100.0.3 576", false, 0, 0, std::nullopt},
         {" 5 576 10.100.0.3 x", false, 0, 0, std::nullopt},

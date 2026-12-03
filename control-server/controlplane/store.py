@@ -10,7 +10,7 @@
 - 결과는 작은 값으로 돌려준다. 문자열 상수, dict, RoomView. boto3 응답을 그대로 넘기지 않는다
 - 저장소가 돌려준 숫자(Decimal)는 int 로 바꾼다. 항목 표의 속성이 없거나 형이 다르면 판정 불가이고
   OpError("internal") 이다. 예외는 6.3 이 적었다. ROOM 의 locked 가 없으면 거짓이고, PEER# 의 candidates 가
-  없으면 빈 목록이고, 4.6 서버 회수가 읽는 자리(query_room(lenient=True))는 읽지 못한 PEER# 를 따로 넘겨
+  없으면 빈 목록이고 public_key 가 없으면 None 이고, 4.6 서버 회수가 읽는 자리(query_room(lenient=True))는 읽지 못한 PEER# 를 따로 넘겨
   부르는 쪽이 건너뛰게 한다
 
 쓰기 주입점. on_write(phase, label, sk) 를 쓰기 직전("before")과 쓰기가 성공한 직후("after")에
@@ -253,6 +253,8 @@ def _convert_peer(item: Mapping) -> dict:
     out = _convert(item, _PEER_ATTRS)
     # 6.3 예외 1. 후보를 아직 등록하지 않은 피어(5.3 joined)는 속성이 없다. 빈 목록이다.
     out["candidates"] = _to_candidates(item["candidates"]) if "candidates" in item else []
+    # public_key 도 후보와 같은 쓰기가 넣는다(4.4). 등록 전에는 없다. None 이다.
+    out["public_key"] = _to_str(item["public_key"]) if "public_key" in item else None
     return out
 
 
@@ -534,13 +536,16 @@ class Store:
         return {None: JOINED, _NONCE: NONCE_EXISTS, _ROOM_CHECK: ROOM_GONE, _NAME: NAME_TAKEN, _VIP: VIP_TAKEN,
                 _PEER: PEER_ID_TAKEN}[kind]
 
-    def register_candidates(self, room_id: str, peer_id: int, peer_token: str, candidates: list[dict]) -> bool:
-        """register_candidate 의 PEER# update. 조건이 실패하면 False 이고 부르는 쪽이 unauthorized 로 끝낸다."""
+    def register_candidates(self, room_id: str, peer_id: int, peer_token: str, candidates: list[dict],
+                            public_key: str) -> bool:
+        """register_candidate 의 PEER# update. 후보와 공개 키를 한 update 로 함께 교체한다 (4.4).
+        조건이 실패하면 False 이고 부르는 쪽이 unauthorized 로 끝낸다."""
         sk = peer_sk(peer_id)
+        values = self._values({":list": candidates, ":key": public_key, ":t": peer_token})
         return self._write("register_candidates", sk, lambda: self.client.update_item(
-            TableName=self.table, Key=self._key(room_id, sk), UpdateExpression="SET candidates = :list",
-            ConditionExpression=_REGISTER_IF, ExpressionAttributeValues=self._values({":list": candidates,
-                                                                                  ":t": peer_token})))
+            TableName=self.table, Key=self._key(room_id, sk),
+            UpdateExpression="SET candidates = :list, public_key = :key",
+            ConditionExpression=_REGISTER_IF, ExpressionAttributeValues=values))
 
     def release_peer(self, room_id: str, peer_id: int, virtual_ip: str, host_peer_id: int,
                      client_nonce: str | None = None, name_keys: Sequence[str] = ()) -> bool:

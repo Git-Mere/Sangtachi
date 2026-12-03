@@ -26,7 +26,7 @@ The measurement that fixed the adapter MTU 1400 of [`protocol.md`](protocol.md) 
 **Paths this value does not cover.**
 
 - The maximum size was seen in only one direction (B to A) of one path
-- The outer packet is at most 1448 bytes. If the path MTU is smaller than that, it goes as IP fragments because DF is not set. Whether fragments pass middleboxes and NATs was not measured
+- The outer packet is at most 1464 bytes (adapter MTU 1400 plus the tunnel header, tag, and UDP and IPv4 headers). The maximum size above was measured before the tag existed. If the path MTU is smaller than that, it goes as IP fragments because DF is not set. Whether fragments pass middleboxes and NATs was not measured
 - Runs over a VPN and enterprise networks were not measured. Mobile tethering carried the chapter 3 session below, but its maximum size was not measured separately
 
 ## 3. Minecraft Session

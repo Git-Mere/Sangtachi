@@ -44,7 +44,8 @@ COMMANDS 다. STUN 응답기도 같은 프로세스가 연다 (protocol.md 13장
 | 후보 | 가짜 피어마다 0.0.0.0:0 에 묶은 UDP 소켓 하나. 기본 경로 인터페이스의 IPv4 와 그 포트를 local 후보 하나로 등록한다 | 서버 위생(control_plane.md 4.4)이 루프백을 거부한다. 같은 기기의 자기 주소는 클라이언트의 수신 후보 위생(protocol.md 10.1 자기 서브넷 행의 표)을 통과한다 |
 | LAN 주소를 고르는 법 | LAN_PROBE(192.0.2.1:9)로 UDP connect 만 하고 getsockname. 루프백이나 0.0.0.0/8 이면 명령이 실패한다 | UDP connect 는 경로만 고르고 패킷을 보내지 않는다. 문서용 대역이라 경로가 있어도 닿을 곳이 없다 |
 | 상대 | 헤더의 peer_id 로 가른다. 상대마다 epoch(0 아닌 secrets 32비트), nonce(secrets 16바이트), 0 부터 오르는 sequence 하나 | protocol.md 4.3, 4.4, 5.1 의 시도 단위. 가짜 호스트에 플레이어가 여럿 붙어도 쌍마다 따로다 |
-| 받은 것의 검사 | 8.1 공통 검사 1~6번. 걸리면 fake.drop 줄만 | 7번(peer_id)부터는 상대를 미리 모르므로 보지 않는다 |
+| 받은 것의 검사 | 8.1 공통 검사 1~6번, 7번(peer_id 의 공개키를 아는가), 8번(태그). 걸리면 fake.drop 줄만. 태그가 틀리면 reason=bad_tag | 9번부터는 보지 않는다. 상대의 세션을 미리 모르고, 처음 온 HELLO 가 상대를 정한다 |
+| 키 | 참가마다 X25519 키 쌍 하나(tunnel_crypto). 공개키를 register_candidate 의 public_key 로 보낸다. 상대의 공개키는 ready 가 참인 peers 원소에서 읽는다. 호스트는 host_report 의 응답, 플레이어는 get_peers 를 PEERS_POLL_S 마다 불러 호스트의 공개키를 얻을 때까지. 보내는 것은 모두 그 쌍 키로 봉인한다 | 진짜 클라이언트가 그 키로만 연다. 가짜 플레이어는 원래 get_peers 를 부르지 않았다 |
 | HELLO 의 virtual_ip | 서버가 준 자기 가상 IP | 상대가 8.2 에서 대조한다 |
 | hello_only 의 끝 | 그 상대의 CLOSE 를 받거나 fake_clear, clear, quit | 상대는 실패하며 학습한 주소로 CLOSE 0x03 을 보낸다(9.6) |
 | 가짜 호스트의 host_report | 등록 직후 한 번, 그 뒤 HOST_REPORT_OPEN_S(5초)마다. 정원 간격(30초)은 쓰지 않는다. departed 는 보내지 않는다 | 확인이 늦지 않게 한다. 가짜 호스트는 세션 끝을 추적하지 않는다 |
@@ -102,6 +103,11 @@ from controlplane import ids, log  # noqa: E402
 from controlplane.constants import (DDB_CONNECT_TIMEOUT_S, DDB_MAX_ATTEMPTS, DDB_READ_TIMEOUT_S,  # noqa: E402
                                     HOST_REPORT_OPEN_S, OPS, SERVER_READ_TIMEOUT_S)
 from controlplane.errors import STATUS, OpError  # noqa: E402
+
+_TESTS = str(Path(__file__).resolve().parents[1])  # tests/. 스크립트로 띄워도 harness 패키지를 찾는다
+if _TESTS not in sys.path:
+    sys.path.insert(0, _TESTS)
+from harness import tunnel_crypto  # noqa: E402
 
 HOST = "127.0.0.1"
 # 시험용 TLS 인증서와 키, 그 고정값 (control_plane.md 3.6). 진짜 클라이언트는 --server-pin 으로 PIN_FILE 의 값을 받는다.
@@ -386,18 +392,20 @@ class StunResponder(asyncio.DatagramProtocol):
 
 # ---------------------------------------------------------------- 가짜 피어 (터널 프로토콜의 일부)
 #
-# 바이트는 protocol.md 4.1 헤더, 5.1 HELLO, 5.2 HELLO_ACK, 5.6 CLOSE 다. 받은 것은 8.1 공통 검사 1~6번으로만
-# 가린다. 7번(peer_id)부터는 보지 않는다. 가짜 피어는 상대의 세션을 미리 모르고, 처음 온 HELLO 가 상대를 정한다.
+# 바이트는 protocol.md 4.1 헤더, 5.1 HELLO, 5.2 HELLO_ACK, 5.6 CLOSE 다. 모든 패킷은 쌍 키로 봉인한다(tunnel_crypto).
+# 받은 것은 8.1 공통 검사 1~6번, 7번(공개키를 아는 peer_id), 8번(태그)으로 가린다. 9번부터는 보지 않는다. 가짜 피어는
+# 상대의 세션을 미리 모르고, 처음 온 HELLO 가 상대를 정한다.
 
 TUNNEL_MAGIC = 0x53414E47
-TUNNEL_VERSION = 0x01
+TUNNEL_VERSION = 0x02
 HEADER_SIZE = 20
+TAG_SIZE = tunnel_crypto.TAG_SIZE
 _HEADER = struct.Struct(">IBBHIII")  # magic, version, type, payload_length, peer_id, session_epoch, sequence
 HELLO, HELLO_ACK, KEEPALIVE, CLOSE = 0x01, 0x02, 0x03, 0x07
 TYPE_NAMES = {0x01: "HELLO", 0x02: "HELLO_ACK", 0x03: "KEEPALIVE", 0x04: "DATA", 0x05: "PING", 0x06: "PONG",
               0x07: "CLOSE", 0x08: "ROSTER"}
-# 8.1 검사 6번의 타입별 페이로드 길이 (하한, 상한).
-_TYPE_LEN = {0x01: (20, 20), 0x02: (20, 20), 0x03: (0, 0), 0x04: (20, 1452), 0x05: (8, 8), 0x06: (8, 8),
+# 8.1 검사 6번의 타입별 평문 길이 (하한, 상한). payload_length 는 평문 길이 + TAG_SIZE 다.
+_TYPE_LEN = {0x01: (20, 20), 0x02: (20, 20), 0x03: (0, 0), 0x04: (20, 1436), 0x05: (8, 8), 0x06: (8, 8),
              0x07: (1, 1), 0x08: (16, 265)}
 # 뒤의 넷은 장면 모드다. 상대를 CONNECTED 까지 데려간 뒤 장면 하나를 연다 (tools/phase4-capture 의 C6~C9).
 SCENE_MODES = ("close_then_keepalive", "renegotiate", "probe5", "flood")
@@ -412,21 +420,24 @@ PROBE_AGAIN_S = 1.0         # probe5 의 둘째 바퀴. 잠정 경로의 수명 
 FLOOD_INTERVAL_S = 0.05     # flood 는 초당 20회 (roadmap.md Phase 4 무검증 목적지 공통 예산 (a))
 FLOOD_DURATION_S = 10.0
 MAX_FAKES = 8
+PEERS_POLL_S = 0.5          # 가짜 플레이어의 get_peers 간격. protocol.md 11장 폴링 간격과 같다
 FAKE_RECV_POLL_S = 0.02
 CP_CALL_TIMEOUT_S = 10
 # LAN 주소를 고를 때 UDP connect 만 하는 목적지. 문서용 대역(RFC 5737)이라 어디에도 닿지 않고, UDP connect 는
 # 경로만 고르므로 패킷도 나가지 않는다.
 LAN_PROBE = ("192.0.2.1", 9)
+_PUBLIC_KEY = re.compile(r"[0-9a-f]{64}")
 
 
-def encode_packet(ptype: int, peer_id: int, epoch: int, seq: int, payload: bytes = b"") -> bytes:
-    """protocol.md 4.1. 필드 단위로 big-endian 으로 쓴다."""
-    return _HEADER.pack(TUNNEL_MAGIC, TUNNEL_VERSION, ptype, len(payload), peer_id, epoch, seq) + payload
+def encode_packet(ptype: int, peer_id: int, epoch: int, seq: int, payload: bytes, key: bytes) -> bytes:
+    """protocol.md 4.1 헤더를 필드 단위로 big-endian 으로 쓰고 key 로 봉인한다. payload 는 평문이다."""
+    header = _HEADER.pack(TUNNEL_MAGIC, TUNNEL_VERSION, ptype, len(payload) + TAG_SIZE, peer_id, epoch, seq)
+    return tunnel_crypto.seal_packet(key, header, payload)
 
 
 def decode_packet(data: bytes) -> tuple[dict | None, str]:
-    """8.1 공통 검사 1~6번. (헤더 사전, "") 이거나 (None, 걸린 검사의 이름)."""
-    if len(data) < HEADER_SIZE:
+    """8.1 공통 검사 1~6번. 바이트만 본다. (헤더 사전, "") 이거나 (None, 걸린 검사의 이름). 평문은 열어야 나온다."""
+    if len(data) < HEADER_SIZE + TAG_SIZE:
         return None, "short"
     magic, version, ptype, length, peer_id, epoch, seq = _HEADER.unpack_from(data)
     if magic != TUNNEL_MAGIC:
@@ -438,9 +449,9 @@ def decode_packet(data: bytes) -> tuple[dict | None, str]:
     if length != len(data) - HEADER_SIZE:
         return None, "length"
     low, high = _TYPE_LEN[ptype]
-    if not low <= length <= high:
+    if not low <= length - TAG_SIZE <= high:
         return None, "type_length"
-    return {"type": ptype, "peer_id": peer_id, "epoch": epoch, "seq": seq, "payload": data[HEADER_SIZE:]}, ""
+    return {"type": ptype, "peer_id": peer_id, "epoch": epoch, "seq": seq}, ""
 
 
 def check_lan_ip(text: str) -> str:
@@ -472,8 +483,10 @@ def _new_epoch(randbits=secrets.randbits) -> int:
 class FakeSession:
     """상대 피어 하나에 대한 가짜 피어의 시도. 처음 받은 그 상대의 HELLO 가 만든다."""
 
-    def __init__(self, addr: tuple[str, int], randbits=secrets.randbits, token_bytes=secrets.token_bytes) -> None:
+    def __init__(self, addr: tuple[str, int], key: bytes, randbits=secrets.randbits,
+                 token_bytes=secrets.token_bytes) -> None:
         self.addr = addr                    # 처음 받은 HELLO 의 출발지. HELLO 와 CLOSE 는 여기로만 보낸다
+        self.key = key                      # 이 쌍의 보내는 키. 재협상의 새 epoch 에도 같은 키다
         self.epoch = _new_epoch(randbits)
         self.nonce = token_bytes(16)        # 5.1. 시도에 하나, 재전송에서 같은 값
         self.seq = 0                        # 4.4. 첫 송신이 0
@@ -489,12 +502,12 @@ class FakeSession:
 
 
 class FakePeer:
-    """모드별 반응. 소켓을 모른다. receive 와 due 가 보낼 것 (타입 이름, 데이터그램, 목적지, 출발지) 의 목록을
-    돌려준다. 출발지 0 은 후보로 등록한 소켓이고 1 부터는 후보 밖의 소켓이다 (FakeEndpoint 가 연다).
+    """모드별 반응. 소켓을 모른다. receive 와 due 가 보낼 것 (타입 이름, 데이터그램, 목적지, 출발지, 줄에 더할
+    필드) 의 목록을 돌려준다. 출발지 0 은 후보로 등록한 소켓이고 1 부터는 후보 밖의 소켓이다 (FakeEndpoint 가 연다).
 
-    한 스레드(FakeEndpoint)만 부른다."""
+    한 스레드(FakeEndpoint)만 부른다. learn_key 만 제어 서버를 부르는 쪽이 부른다."""
 
-    def __init__(self, name: str, role: str, mode: str, peer_id: int, virtual_ip: str, port: int,
+    def __init__(self, name: str, role: str, mode: str, peer_id: int, virtual_ip: str, port: int, secret: bytes,
                  randbits=secrets.randbits, token_bytes=secrets.token_bytes) -> None:
         if mode not in FAKE_MODES:
             raise ValueError("mode must be one of " + ", ".join(FAKE_MODES))
@@ -502,14 +515,44 @@ class FakePeer:
         self.peer_id = peer_id
         self.vip = ipaddress.IPv4Address(virtual_ip).packed
         self.port = port
+        self.secret = secret
+        self.public = tunnel_crypto.public_key(secret)
+        # 상대 peer_id -> (공개키, 보내는 키, 받는 키). learn_key 만 넣는다
+        self.keys: dict[int, tuple[bytes, bytes, bytes]] = {}
         self.sessions: dict[int, FakeSession] = {}
         self._randbits, self._token_bytes = randbits, token_bytes
 
-    def _packet(self, sess: FakeSession, ptype: int, payload: bytes,
-                via: int = 0) -> tuple[str, bytes, tuple[str, int], int]:
-        data = encode_packet(ptype, self.peer_id, sess.epoch, sess.seq, payload)
-        sess.seq = (sess.seq + 1) & 0xFFFFFFFF
-        return TYPE_NAMES[ptype], data, sess.addr, via
+    def learn_key(self, remote: int, public_hex: object) -> None:
+        """ready 가 참인 peers 원소의 public_key. 제어 서버를 부르는 쪽(asyncio 스레드)이 부른다. 사전에 한 항목을
+        넣는 것뿐이라 수신 스레드의 읽기와 겹쳐도 된다. 형이 틀리거나 쌍 키를 만들 수 없으면 fake.bad_key 줄만 낸다."""
+        if not isinstance(public_hex, str) or _PUBLIC_KEY.fullmatch(public_hex) is None:
+            hlog("fake.bad_key", name=self.name, peer_id=remote, reason="format")
+            return
+        public = bytes.fromhex(public_hex)
+        if remote in self.keys and self.keys[remote][0] == public:
+            return
+        pair = tunnel_crypto.pair_keys(self.secret, self.public, public)
+        if pair is None:
+            hlog("fake.bad_key", name=self.name, peer_id=remote, reason="pair")
+            return
+        self.keys[remote] = (public, *pair)
+        hlog("fake.key", name=self.name, port=self.port, peer_id=remote)
+
+    def _session(self, remote: int, addr: tuple[str, int]) -> FakeSession:
+        sess = self.sessions[remote] = FakeSession(addr, self.keys[remote][1], self._randbits, self._token_bytes)
+        return sess
+
+    def _packet(self, sess: FakeSession, ptype: int, payload: bytes, via: int = 0,
+                dest: tuple[str, int] | None = None) -> tuple[str, bytes, tuple[str, int], int, dict]:
+        """(타입 이름, 봉인한 데이터그램, 목적지, 출발지, fake.tx 줄에 더할 필드). 목적지를 주지 않으면 sess.addr 다."""
+        # protocol.md 4.4: 순환하지 않는다. 같은 키 아래 nonce 가 다시 나오므로 0xFFFFFFFF 뒤에는 보내지 않는다.
+        # 하네스가 닿을 일은 없으므로 조용히 버리지 않고 멈춘다.
+        if sess.seq > 0xFFFFFFFF:
+            raise RuntimeError("sequence exhausted")
+        data = encode_packet(ptype, self.peer_id, sess.epoch, sess.seq, payload, sess.key)
+        sess.seq += 1
+        extra = {"reason": payload[0]} if ptype == CLOSE else {}
+        return TYPE_NAMES[ptype], data, dest or sess.addr, via, extra
 
     def _hello(self, sess: FakeSession):
         return self._packet(sess, HELLO, sess.nonce + self.vip)
@@ -521,6 +564,15 @@ class FakePeer:
             hlog("fake.drop", name=self.name, port=self.port, reason=why, src=src)
             return []
         ptype, remote = hdr["type"], hdr["peer_id"]
+        keys = self.keys.get(remote)
+        if keys is None:
+            hlog("fake.drop", name=self.name, port=self.port, reason="unknown_peer", src=src, peer_id=remote)
+            return []
+        payload = tunnel_crypto.open_packet(keys[2], data)
+        if payload is None:
+            hlog("fake.drop", name=self.name, port=self.port, reason="bad_tag", src=src, peer_id=remote)
+            return []
+        hdr["payload"] = payload
         extra = {"reason": hdr["payload"][0]} if ptype == CLOSE else {}
         hlog("fake.rx", name=self.name, port=self.port, type=TYPE_NAMES[ptype], src=src, peer_id=remote,
              seq=hdr["seq"], **extra)
@@ -535,12 +587,11 @@ class FakePeer:
             return []
         if self.mode == "ack_only":
             if sess is None:
-                sess = self.sessions[remote] = FakeSession(addr, self._randbits, self._token_bytes)
-            echo = self._packet(sess, HELLO_ACK, hdr["payload"][:16] + self.vip)
-            return [(echo[0], echo[1], addr, 0)]  # 그 데이터그램의 출발지로
+                sess = self._session(remote, addr)
+            return [self._packet(sess, HELLO_ACK, hdr["payload"][:16] + self.vip, dest=addr)]  # 그 데이터그램의 출발지로
         if sess is not None:
             return []  # hello_only 와 close 모드는 상대의 첫 HELLO 에만 반응한다
-        sess = self.sessions[remote] = FakeSession(addr, self._randbits, self._token_bytes)
+        sess = self._session(remote, addr)
         if self.mode == "hello_only":
             sess.resend_at = now + HELLO_RESEND_S
             return [self._hello(sess)]
@@ -555,10 +606,9 @@ class FakePeer:
         if ptype == HELLO:
             out = []
             if sess is None:
-                sess = self.sessions[remote] = FakeSession(addr, self._randbits, self._token_bytes)
+                sess = self._session(remote, addr)
                 out.append(self._hello(sess))
-            echo = self._packet(sess, HELLO_ACK, hdr["payload"][:16] + self.vip)
-            return [(echo[0], echo[1], addr, 0)] + out
+            return [self._packet(sess, HELLO_ACK, hdr["payload"][:16] + self.vip, dest=addr)] + out
         if ptype == HELLO_ACK and sess is not None and sess.scene_at is None and hdr["payload"][:16] == sess.nonce:
             sess.scene_at = now + SCENE_DELAY_S
         return []
@@ -573,6 +623,7 @@ class FakePeer:
             return [self._packet(sess, CLOSE, bytes([0x00]))]
         if self.mode == "renegotiate":
             # C7: 같은 주소에서 새 시도의 HELLO. epoch 와 nonce 를 새로 뽑고 sequence 는 0 부터다 (4.3, 4.4, 5.1).
+            # 쌍 키는 그대로다. 키는 참가에 묶이고 epoch 에 묶이지 않는다.
             sess.epoch = _new_epoch(self._randbits)
             sess.nonce = self._token_bytes(16)
             sess.seq = 0
@@ -643,7 +694,7 @@ class FakeEndpoint:
             hlog("fake.source", name=self.peer.name, port=self.peer.port, via=via, src_port=s.getsockname()[1])
         return self.extra[via]
 
-    def _send(self, kind: str, data: bytes, dest: tuple[str, int], via: int = 0) -> None:
+    def _send(self, kind: str, data: bytes, dest: tuple[str, int], via: int = 0, extra: dict | None = None) -> None:
         try:
             sock = self._socket(via)
             sock.sendto(data, dest)
@@ -651,11 +702,11 @@ class FakeEndpoint:
             hlog("fake.tx_error", name=self.peer.name, port=self.peer.port, type=kind, exc=type(exc).__name__)
             return
         seq = int.from_bytes(data[16:20], "big")
-        extra = {"reason": data[HEADER_SIZE]} if data[5] == CLOSE else {}
         hlog("fake.tx", name=self.peer.name, port=sock.getsockname()[1], type=kind, dst=f"{dest[0]}:{dest[1]}",
-             seq=seq, **extra)
+             seq=seq, **(extra or {}))
 
     def _log_extra(self, sock: socket.socket, data: bytes, addr: tuple[str, int]) -> None:
+        """헤더만 읽는다. 답하지 않으므로 열지 않는다."""
         hdr, why = decode_packet(data)
         port = sock.getsockname()[1]
         if hdr is None:
@@ -766,11 +817,11 @@ class Fake:
 
     def __init__(self, endpoint: FakeEndpoint) -> None:
         self.endpoint = endpoint
-        self.report: asyncio.Task | None = None
+        self.task: asyncio.Task | None = None  # 호스트의 host_report 주기 또는 플레이어의 get_peers 폴링
 
     def close(self) -> None:
-        if self.report is not None:
-            self.report.cancel()
+        if self.task is not None:
+            self.task.cancel()
         self.endpoint.close()
         peer = self.endpoint.peer
         hlog("fake.stopped", name=peer.name, role=peer.role, peer_id=peer.peer_id, port=peer.port)
@@ -1101,7 +1152,9 @@ class Harness:
     async def start_fake(self, role: str, name: str, mode: str, room: str | None = None) -> dict:
         """소켓을 묶고, 하네스 자신의 제어 서버에 참가와 후보 등록을 진짜 HTTP 로 보낸 뒤 수신 스레드를 띄운다.
 
-        호스트면 host_report 주기 작업도 띄운다. 관리 응답에는 room 이 실린다. 하네스 로그 줄에는 싣지 않는다."""
+        참가마다 키 쌍을 새로 만들고 공개키를 후보 등록에 싣는다. 호스트면 host_report 주기 작업, 플레이어면
+        get_peers 폴링 작업도 띄운다. 둘 다 상대의 공개키를 가짜 피어에 넣는다. 관리 응답에는 room 이 실린다.
+        하네스 로그 줄에는 싣지 않는다."""
         if mode not in FAKE_MODES:
             raise ValueError("mode must be one of " + ", ".join(FAKE_MODES))
         if len(self.fakes) >= MAX_FAKES:
@@ -1118,9 +1171,11 @@ class Harness:
                 issued = await cp_call(self.cp_port, "join_room", {"room_id": room, "client_nonce": nonce,
                                                                    "name": name})
             creds = {"room_id": issued["room_id"], "peer_id": issued["peer_id"], "peer_token": issued["peer_token"]}
+            secret, public = tunnel_crypto.generate_key_pair()
             await cp_call(self.cp_port, "register_candidate",
-                          {**creds, "candidates": [{"ip": ip, "port": port, "kind": "local"}]})
-            peer = FakePeer(name, role, mode, issued["peer_id"], issued["virtual_ip"], port)
+                          {**creds, "candidates": [{"ip": ip, "port": port, "kind": "local"}],
+                           "public_key": public.hex()})
+            peer = FakePeer(name, role, mode, issued["peer_id"], issued["virtual_ip"], port, secret)
         except BaseException:
             sock.close()
             raise
@@ -1131,8 +1186,10 @@ class Harness:
              virtual_ip=issued["virtual_ip"], port=port)
         reply = {"ok": True, "peer_id": peer.peer_id, "port": port, "ip": ip, "virtual_ip": issued["virtual_ip"]}
         if role == "host":
-            fake.report = asyncio.create_task(self.fake_report(peer, creds))
+            fake.task = asyncio.create_task(self.fake_report(peer, creds))
             reply["room"] = creds["room_id"]
+        else:
+            fake.task = asyncio.create_task(self.fake_peers(peer, creds))
         return reply
 
     async def fake_report(self, peer: FakePeer, creds: dict) -> None:
@@ -1151,10 +1208,33 @@ class Harness:
                     return
             else:
                 confirm = [p["peer_id"] for p in reply["peers"] if not p["ready"]]
+                for p in reply["peers"]:
+                    if p["ready"]:
+                        peer.learn_key(p["peer_id"], p.get("public_key"))
                 hlog("fake.report", name=peer.name, peer_id=peer.peer_id, result="ok",
                      confirmed=",".join(str(i) for i in reply["confirmed"]),
                      waiting=",".join(str(i) for i in confirm))
             await asyncio.sleep(HOST_REPORT_OPEN_S)
+
+    async def fake_peers(self, peer: FakePeer, creds: dict) -> None:
+        """가짜 플레이어. get_peers 를 PEERS_POLL_S 마다 불러 ready 가 참인 호스트의 공개키를 얻으면 멈춘다.
+
+        오류는 host_report 와 같은 표로 다룬다. 성공 응답은 줄을 내지 않는다(0.5초마다라 많다). 얻으면 fake.key 줄이다."""
+        while True:
+            try:
+                reply = await cp_call(self.cp_port, "get_peers", creds)
+            except CpCallError as exc:
+                hlog("fake.peers", name=peer.name, peer_id=peer.peer_id, result=exc.code)
+                if exc.code not in REPORT_RETRY_CODES:
+                    hlog("fake.peers_stopped", name=peer.name, peer_id=peer.peer_id)
+                    return
+            else:
+                for p in reply["peers"]:
+                    if p["ready"]:
+                        peer.learn_key(p["peer_id"], p.get("public_key"))
+                if any(p["peer_id"] in peer.keys for p in reply["peers"]):
+                    return
+            await asyncio.sleep(PEERS_POLL_S)
 
     def stop_fakes(self) -> int:
         fakes, self.fakes = self.fakes, []

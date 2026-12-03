@@ -37,7 +37,7 @@ ReplayDecision ReplayWindow::check(std::uint32_t seq) const noexcept {
     }
 
     if (is_newer(seq, highest_)) {
-        // 전진. shift 는 1 .. 2^31-1 이다.
+        // 전진. shift 는 1 .. 2^32-1 이다.
         const std::uint32_t shift = static_cast<std::uint32_t>(seq - highest_);
         d.verdict = ReplayVerdict::kAdvance;
         d.distance = shift;
@@ -45,7 +45,7 @@ ReplayDecision ReplayWindow::check(std::uint32_t seq) const noexcept {
         return d;
     }
 
-    // 오래됨. back 은 1 .. 2^31 이다.
+    // 오래됨. back 은 1 .. 2^32-1 이다.
     const std::uint32_t back = static_cast<std::uint32_t>(highest_ - seq);
     d.distance = back;
     if (back > kWindow) {

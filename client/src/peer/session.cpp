@@ -63,6 +63,7 @@ std::string_view to_token(SessionFailure failure) noexcept {
 Session::Session(SessionConfig config, SessionIo io, Millis now)
     : config_(std::move(config)),
       io_(std::move(io)),
+      next_seq_(config_.first_sequence),
       budget_milli_(protocol::kUnverifiedTxBucket * 1000),  // 처음에는 가득 차 있다 (머리 표)
       budget_at_(now) {
     // 9.1 IDLE -> PUNCHING. IDLE 은 객체가 없으므로 on_transition 을 부르지 않고 줄만 낸다.
@@ -105,10 +106,20 @@ bool Session::is_candidate(const network::Endpoint& endpoint) const noexcept {
 
 bool Session::send_packet(PacketType type, std::span<const std::byte> payload,
                           const network::Endpoint& to) {
+    // 4.4: 송신 직전에 현재 값을 할당하고 그 뒤 1을 더한다. 순환하지 않는다. 0xFFFFFFFF 를 쓴 뒤로는
+    // 보내지 않는다. 같은 키 아래 nonce 가 다시 나오지 않게 한다 (4.6).
+    if (seq_exhausted_) {
+        counters_.increment(Counter::TxDropSeqExhausted);
+        return false;
+    }
+    const tunnel::HeaderFields fields{config_.local_peer_id, config_.local_epoch, next_seq_};
+    if (next_seq_ == UINT32_MAX) {
+        seq_exhausted_ = true;
+    } else {
+        ++next_seq_;
+    }
     std::array<std::byte, protocol::kMaxDatagram> buffer{};
-    // 4.4: 송신 직전에 현재 값을 할당하고 그 뒤 1을 더한다. 32비트에서 순환한다.
-    const tunnel::HeaderFields fields{config_.local_peer_id, config_.local_epoch, next_seq_++};
-    const std::size_t length = tunnel::build_packet(type, fields, payload, buffer);
+    const std::size_t length = tunnel::seal_packet(type, fields, payload, config_.keys.send, buffer);
     if (length == 0) {
         return false;  // 이 세션이 만드는 페이로드는 늘 규정 길이다. 닿지 않는 자리다
     }

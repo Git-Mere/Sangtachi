@@ -459,6 +459,8 @@ All of the following is owned solely by `[loop]`. No mutex and no atomic variabl
 - The session state machine, `session_epoch`, the send `sequence`, the replay-prevention
   bitmap, `peer_endpoint`, the last receive time, the candidate list, `pending_pings`, and all
   drop counters
+- **The join's key pair and the session's pair keys** ([`protocol.md`](protocol.md) 4.6 Keys and Sealing). `[loop]` seals
+  in the session's send path and opens in 8.1 common check 8. The request body `[control]` sends carries only the public key
 - **The local record file handle and its writes**
   ([`architecture.md`](architecture.md) chapter 9 Telemetry and Records)
 - **Local candidates and the own-subnet set** ([`protocol.md`](protocol.md) 10.1 Candidate Collection and

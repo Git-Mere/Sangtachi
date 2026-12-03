@@ -27,6 +27,7 @@ target_sources(sangtachi_core PRIVATE
     peer/session.cpp
     telemetry/telemetry.cpp
     telemetry/uploader.cpp
+    tunnel/crypto.cpp
     tunnel/data_sender.cpp
     tunnel/packet.cpp
     tunnel/replay.cpp

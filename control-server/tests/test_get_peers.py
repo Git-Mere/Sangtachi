@@ -6,10 +6,11 @@
 import pytest
 
 from controlplane.constants import MAX_CANDIDATES, PUNCH_DELAY_MS
+from controlplane.errors import OpError
 from controlplane.ops import pair_sk, peer_element
 
 BASE_KEYS = {"peer_id", "virtual_ip", "name", "ready"}
-READY_KEYS = BASE_KEYS | {"punch_delay_ms", "elapsed_since_ready_ms", "candidates"}
+READY_KEYS = BASE_KEYS | {"punch_delay_ms", "elapsed_since_ready_ms", "candidates", "public_key"}
 
 # 원소가 될 상대 피어의 PEER# 항목(6.3). 후보는 일부러 정렬되지 않은 순서로 둔다. 저장된 순서가
 # 그대로 나가는지 보려는 것이다. PAIR# 가 없는 행에서도 후보가 있다. 준비 전에 후보가 새는지 본다.
@@ -25,6 +26,7 @@ PEER = {
     ],
     "client_nonce": "n",
     "joined_at_ms": 1_700_000_000_000,
+    "public_key": "0123456789abcdef" * 4,
 }
 
 # 그 쌍의 PAIR# 항목(6.3). punch_delay_ms 는 PUNCH_DELAY_MS 와 다른 값이다. 응답이 상수가 아니라
@@ -53,17 +55,17 @@ FIELD_SETS = [
         "pair": None,
         "keys": BASE_KEYS,
         "ready": False,
-        "note": "준비 전에는 쏠 주소를 주지 않는다. 후보가 저장돼 있어도 원소에 없다",
+        "note": "준비 전에는 쏠 주소와 공개 키를 주지 않는다. 후보와 키가 저장돼 있어도 원소에 없다",
     },
     {
         "id": "pair-present",
         "pair_state": "`PAIR#` 있음",
-        "fields": "위에 더해 `punch_delay_ms`, `elapsed_since_ready_ms`, `candidates`",
+        "fields": "위에 더해 `punch_delay_ms`, `elapsed_since_ready_ms`, `candidates`, `public_key`",
         "pair": PAIR,
         "keys": READY_KEYS,
         "ready": True,
         "note": "punch_delay_ms 는 그 쌍에 기록된 값, elapsed_since_ready_ms 는 7.4, "
-                "candidates 는 저장된 순서대로",
+                "candidates 는 저장된 순서대로, public_key 는 등록한 그대로",
     },
 ]
 
@@ -89,6 +91,32 @@ def test_field_set(case):
     assert element["elapsed_since_ready_ms"] == ELAPSED
     assert seen == [PAIR]
     assert element["candidates"] == PEER["candidates"]
+    assert element["public_key"] == PEER["public_key"]
+
+
+# ---------------------------------------------------------------------------
+# 표 밖 행. 저장된 PEER# 에 public_key 가 없을 때. 등록 전 피어는 키가 없다(store 가 None 으로 넘긴다).
+# 후보와 키는 같은 update 가 쓰고(4.4) 확인은 양쪽 후보를 요구하므로, 준비된 쌍의 피어에 키가 없으면
+# 저장소가 깨진 것이다. 판정 불가이고 internal 이다. 키 없는 원소를 내지 않는다.
+# ---------------------------------------------------------------------------
+KEY_ABSENT = [
+    {"id": "ready-no-key", "pair": PAIR, "expect": "internal",
+     "note": "준비된 원소는 public_key 를 갖는다. 없으면 클라이언트가 쌍 키를 만들 수 없다"},
+    {"id": "not-ready-no-key", "pair": None, "expect": "ok",
+     "note": "준비 전 원소는 키를 싣지 않으므로 없어도 된다. 등록 전 피어가 이 경우다"},
+]
+
+
+@pytest.mark.parametrize("case", KEY_ABSENT, ids=[c["id"] for c in KEY_ABSENT])
+def test_key_absent(case):
+    peer = dict(PEER, public_key=None)
+    try:
+        element = peer_element(peer, case["pair"], lambda pair: 0)
+    except OpError as exc:
+        assert exc.code == case["expect"]
+        return
+    assert case["expect"] == "ok"
+    assert set(element) == BASE_KEYS
 
 
 # 표 밖 행. pair-present 행의 "candidates 는 저장된 순서대로" 를 상한(MAX_CANDIDATES)까지 본다.

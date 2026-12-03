@@ -79,6 +79,7 @@ instance, but there is no dependency in either direction. The boundary contract 
 | `peer/candidates` | Local candidate decision, default route, registration list, own-subnet set (`protocol.md` 10.1). Interface enumeration and route lookup are injected and default to `platform/interfaces` | None |
 | `peer/epoch` | `session_epoch` generation, attempt nonces, retired lists (`protocol.md` 4.3, 5.1). The random source is injected and defaults to `platform/random`. Used by `peer/session` | None |
 | `tunnel/packet` | Tunnel header serialization/deserialization, corrupt packet validation | None |
+| `tunnel/crypto` | Per-join key pair, pair keys, packet sealing and opening ([`protocol.md`](protocol.md) 4.6). Brings in no OS headers | OpenSSL |
 | `tunnel/replay` | `sequence` comparison and the acceptance window (`protocol.md` 4.4, 4.5). Used by `tunnel/tunnel` | None |
 | `tunnel/tunnel` | Dispatch by packet type, encapsulation/decapsulation, sequence management | None |
 | `tunnel/router` | Virtual IP -> peer session mapping, destination decision | None |
@@ -765,18 +766,19 @@ control remain the job of the game's TCP stack.
 
 ### MTU Handling
 
-The tunnel header is added, so the available payload size shrinks.
+The tunnel header and tag are added, so the available payload size shrinks.
 
 ```text
 1500 (assumed path MTU)
  - 20 (outer IPv4 header)
  -  8 (outer UDP header)
  - 20 (TunnelHeader)
-= 1452 bytes (maximum inner IP packet)
+ - 16 (tag)
+= 1436 bytes (maximum inner IP packet)
 ```
 
 The default virtual adapter MTU is owned by [`protocol.md`](protocol.md) chapter 12. It is a value
-with margin below the 1452 bytes above, and the basis of the margin and the DF bit handling are in
+with margin below the 1436 bytes above, and the basis of the margin and the DF bit handling are in
 that chapter too. **The number is not copied here.** A copy would make this document stale when that value
 changes.
 
@@ -794,14 +796,16 @@ defined by the same chapter.
 ```text
  offset  size  field             description
    0      4   magic             0x53414E47 ("SANG")
-   4      1   version           0x01
+   4      1   version           0x02
    5      1   type              PacketType
-   6      2   payload_length    number of bytes after the header
+   6      2   payload_length    number of bytes after the header. Ciphertext and tag
    8      4   peer_id           sending peer identifier
   12      4   session_epoch     identifier of the sending peer's current session attempt
   16      4   sequence          per-direction monotonically increasing counter
   = 20 bytes, network byte order
 ```
+
+After the header come the payload ciphertext and a 16-byte tag. The pair keys and sealing rules are owned by [`protocol.md`](protocol.md) 4.6 Keys and Sealing.
 
 `session_epoch` is **per session attempt**, not per process. Without this field, delayed
 packets from a previous attempt are accepted into the new session after a restart or retry.
@@ -1644,7 +1648,7 @@ Sangtachi/
 |   |   |   +-- linux/   clock, exe_path, interfaces, netlink, subnet_check, tun (ADR 0035)
 |   |   +-- network/     endpoint, stun, stun_client
 |   |   +-- peer/        session, epoch, candidates
-|   |   +-- tunnel/      packet, tunnel, router, replay, data_sender, roster_publisher
+|   |   +-- tunnel/      packet, crypto, tunnel, router, replay, data_sender, roster_publisher
 |   |   +-- testbuild/   instrument (test build only)
 |   |   +-- telemetry/   telemetry (records and session values), uploader ([telemetry] thread) (chapter 9 Telemetry Upload)
 |   |   +-- ui/          view, gui_ui, main_window, gui_main (GUI executable)
@@ -1743,7 +1747,6 @@ virtual NIC driver.
 
 The following are deliberately left out of the initial architecture. When they become necessary, leave a decision record in [`decisions/`](decisions/) and adopt them.
 
-- **Encryption and peer authentication**: tunnel payload is plaintext. Stretch goal.
 - **Relay fallback (TURN-like)**: no alternative path when direct connection fails. Stretch goal.
 - **Full ICE**: only the minimum connection establishment procedure.
 - **11 or more members and a player-to-player mesh**: a room holds at most 10 members and tunnels

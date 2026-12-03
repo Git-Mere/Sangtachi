@@ -46,6 +46,12 @@ CAND_H = [{"ip": "198.51.100.20", "port": 40000, "kind": "reflexive"},
           {"ip": "192.168.0.10", "port": 40000, "kind": "local"}]
 CAND_2 = [{"ip": "203.0.113.99", "port": 52000, "kind": "reflexive"}]
 POOL = [f"10.100.0.{n}" for n in range(2, MAX_PEERS + 1)]
+PUB = "ab" * 32             # 형식만 맞는 공개 키 (4.4 public_key)
+
+
+def pub(who, salt=0):
+    """피어마다 다른, 형식이 맞는 공개 키. salt 를 바꾸면 같은 피어의 다른 키다."""
+    return f"{salt:032x}{who['peer_id']:032x}"
 
 
 @dataclass(frozen=True)
@@ -137,9 +143,9 @@ class Env:
         self.names.setdefault(result["peer_id"], name)
         return result
 
-    def register(self, who, room=None, cands=CAND):
+    def register(self, who, room=None, cands=CAND, key=None):
         return self.call("register_candidate", room_id=(room or who)["room_id"], peer_id=who["peer_id"],
-                         peer_token=who["peer_token"], candidates=cands)
+                         peer_token=who["peer_token"], candidates=cands, public_key=key or pub(who))
 
     def get_peers(self, who):
         return self.call("get_peers", room_id=who["room_id"], peer_id=who["peer_id"], peer_token=who["peer_token"])
@@ -218,7 +224,8 @@ def pair_of(env, room, a, b):
 VALID = {
     "create_room": {"client_nonce": "a" * 32, "name": "Alice"},
     "join_room": {"room_id": "QWERTY", "client_nonce": "a" * 32, "name": "Bob"},
-    "register_candidate": {"room_id": "QWERTY", "peer_id": 7, "peer_token": TOKEN, "candidates": CAND},
+    "register_candidate": {"room_id": "QWERTY", "peer_id": 7, "peer_token": TOKEN, "candidates": CAND,
+                           "public_key": PUB},
     "get_peers": {"room_id": "QWERTY", "peer_id": 7, "peer_token": TOKEN},
     "host_report": {"room_id": "QWERTY", "peer_id": 7, "peer_token": TOKEN, "departed": [], "confirm": []},
 }
@@ -270,6 +277,21 @@ FIELDS = [
      "set": {"candidates": [{"ip": "127.0.0.1", "port": 51000, "kind": "local"}]},
      "note": "4.4. 전부 위생 거부되어 저장할 후보가 0개면 bad_request 다. 저장소 전에 끝난다"},
     {"id": "register-room-id-missing", "op": "register_candidate", "drop": "room_id", "note": "4.4 요청 표. 필수"},
+    {"id": "register-key-missing", "op": "register_candidate", "drop": "public_key", "note": "4.4 요청 표. 필수"},
+    {"id": "register-key-upper", "op": "register_candidate", "set": {"public_key": "AB" * 32},
+     "note": "4.4. 소문자 16진수만 받는다. 대문자를 소문자로 바꿔 받지 않는다"},
+    {"id": "register-key-63", "op": "register_candidate", "set": {"public_key": "a" * 63},
+     "note": "4.4. 32바이트는 16진수 64자다. 짧으면 bad_request"},
+    {"id": "register-key-65", "op": "register_candidate", "set": {"public_key": "a" * 65},
+     "note": "4.4. 길면 bad_request. 앞 64자만 맞춰 보지 않는다"},
+    {"id": "register-key-non-hex", "op": "register_candidate", "set": {"public_key": "a" * 63 + "g"},
+     "note": "4.4. 16진수 밖의 글자"},
+    {"id": "register-key-trailing-newline", "op": "register_candidate", "set": {"public_key": "a" * 64 + "\n"},
+     "note": "4.4. 끝 줄바꿈. 정규식의 $ 는 그 앞에서도 맞는다. 전체 일치로 본다"},
+    {"id": "register-key-int", "op": "register_candidate", "set": {"public_key": 12345},
+     "note": "4.4 요청 표. JSON 문자열이다"},
+    {"id": "register-key-null", "op": "register_candidate", "set": {"public_key": None},
+     "note": "null 은 생략과 같지 않지만 둘 다 bad_request 다"},
     {"id": "get-peers-peer-id-over", "op": "get_peers", "set": {"peer_id": 2**32}, "note": "3.3 인코딩"},
     {"id": "get-peers-token-short", "op": "get_peers", "set": {"peer_token": "0" * 31}, "note": "2.3 형식"},
     {"id": "get-peers-room-id-missing", "op": "get_peers", "drop": "room_id", "note": "4.5 요청 표. 필수"},
@@ -335,6 +357,8 @@ def test_fields(case):
     with pytest.raises(OpError) as err:
         svc.dispatch(Req(case["op"], fields_body(case)))
     assert err.value.code == case.get("expect", "bad_request")
+    for value in case.get("set", {}).values():   # 4.1. 메시지에 요청 값을 싣지 않는다
+        assert not (isinstance(value, str) and len(value) >= 8 and value in err.value.message)
 
 
 def test_valid_bodies_reach_the_store():
@@ -373,6 +397,8 @@ FIELD_ACCEPT = [
      "expect": "ok",
      "note": "4.4 거부 정책과 응답. 위생 거부는 그 후보만 버리고 rejected 를 올린다. 중복은 rejected 에 세지 않고 "
              "먼저 온 것을 남긴다. accepted 는 저장한 후보 수다"},
+    {"id": "public-key-all-zero", "op": "register_candidate", "set": {"public_key": "0" * 64}, "expect": "ok",
+     "note": "4.4. 서버는 형식만 본다. 낮은 차수의 점(전부 0)도 받아 그대로 저장한다. 판정은 클라이언트가 한다"},
 ]
 
 
@@ -383,7 +409,7 @@ def test_field_accept(env, case):
     body = {"create_room": {"client_nonce": env.nonce(), "name": env.name()},
             "join_room": {"room_id": host["room_id"], "client_nonce": env.nonce(), "name": env.name()},
             "register_candidate": {"room_id": host["room_id"], "peer_id": host["peer_id"],
-                                   "peer_token": host["peer_token"], "candidates": CAND},
+                                   "peer_token": host["peer_token"], "candidates": CAND, "public_key": pub(host)},
             "get_peers": {"room_id": host["room_id"], "peer_id": host["peer_id"], "peer_token": host["peer_token"]},
             "host_report": {"room_id": host["room_id"], "peer_id": host["peer_id"], "peer_token": host["peer_token"],
                             "departed": [], "confirm": []}}[case["op"]]
@@ -399,6 +425,8 @@ def test_field_accept(env, case):
     if case["id"] == "candidates-partly-rejected":
         assert result == {"accepted": 1, "rejected": 1}
         assert env.raw(host["room_id"], f"PEER#{host['peer_id']}")["candidates"] == CAND
+    if case["id"] == "public-key-all-zero":
+        assert env.raw(host["room_id"], f"PEER#{host['peer_id']}")["public_key"] == "0" * 64
     if case["id"] == "departed-max-length":
         assert result["released"] == []
         assert env.labels("release_peer") == []   # 읽은 방에 없는 대상은 쓰지 않는다
@@ -476,7 +504,7 @@ def test_allowed(env, case):
         result = env.outcome(op, room_id=room_id, client_nonce=env.nonce(), name=env.name())
     elif op == "register_candidate":
         result = env.outcome(op, room_id=room_id, peer_id=player["peer_id"], peer_token=player["peer_token"],
-                             candidates=CAND)
+                             candidates=CAND, public_key=pub(player))
     elif op == "get_peers":
         result = env.outcome(op, room_id=room_id, peer_id=player["peer_id"], peer_token=player["peer_token"])
     else:
@@ -575,7 +603,8 @@ def test_order(env, case):
     if case["op"] == "join_room":
         result = env.outcome("join_room", room_id=room_id, client_nonce=other_nonce, name=env.name())
     elif case["op"] == "register_candidate":
-        result = env.outcome("register_candidate", room_id=room_id, peer_id=peer_id, peer_token=token, candidates=CAND_2)
+        result = env.outcome("register_candidate", room_id=room_id, peer_id=peer_id, peer_token=token, candidates=CAND_2,
+                             public_key=PUB)
     elif case["op"] == "get_peers":
         result = env.outcome("get_peers", room_id=room_id, peer_id=peer_id, peer_token=token)
     else:
@@ -584,6 +613,7 @@ def test_order(env, case):
     assert result == case["expect"]
     assert len(env.writes) == case["writes"]
     assert env.raw(host["room_id"], f"PEER#{player['peer_id']}")["candidates"] == CAND
+    assert env.raw(host["room_id"], f"PEER#{player['peer_id']}")["public_key"] == pub(player)
 
 
 # ---------------------------------------------------------------------------
@@ -803,6 +833,10 @@ SCENARIOS = [
      "ready: true 로 나간다"},
     {"id": "reregister-keeps-baseline", "note": "준비 완료 뒤 어느 피어가 후보를 다시 등록해도 punch_delay_ms 와 "
      "elapsed_since_ready_ms 의 기준점이 바뀌지 않는다"},
+    {"id": "public-key-in-ready-element", "note": "4.5. 준비된 원소는 그 피어가 등록한 public_key 를 그대로 싣는다. "
+     "get_peers 와 host_report 의 peers 둘 다다. 준비 전 원소에는 없다"},
+    {"id": "reregister-replaces-key", "note": "4.4. 다시 등록하면 public_key 도 후보와 함께 통째로 교체된다. 그 뒤의 원소는 "
+     "새 키를 싣는다. 쌍의 기준점은 그대로다"},
     {"id": "late-joiner", "note": "늦은 참가. 이미 한 쌍이 준비된 방에 새 플레이어가 들어와도 기존 쌍의 기준점이 바뀌지 "
      "않고, 새 쌍만 따로 준비 완료가 된다"},
     {"id": "departed-before-reclaim", "note": "4.6 처리 순서 2번. departed 회수가 서버 회수보다 먼저다. 후보 없이 유예가 "
@@ -1032,7 +1066,8 @@ def test_scenario(env, case):
         got = env.get_peers(player)
         assert got == {"ready": True, "peers": [{
             "peer_id": host["peer_id"], "virtual_ip": "10.100.0.1", "name": env.names[host["peer_id"]], "ready": True,
-            "punch_delay_ms": PUNCH_DELAY_MS, "elapsed_since_ready_ms": 250, "candidates": CAND_H}]}
+            "punch_delay_ms": PUNCH_DELAY_MS, "elapsed_since_ready_ms": 250, "candidates": CAND_H,
+            "public_key": pub(host)}]}
     elif rid == "not-ready-before-confirm":
         host = env.create()
         player = env.join(host)
@@ -1244,6 +1279,26 @@ def test_scenario(env, case):
         assert got["elapsed_since_ready_ms"] == 3_000 and got["punch_delay_ms"] == PUNCH_DELAY_MS
         assert got["candidates"] == CAND_2
         assert len(env.events("pair.ready")) == 1
+    elif rid == "public-key-in-ready-element":
+        host = env.create()
+        player = env.join(host)
+        env.register(host, cands=CAND_H)
+        env.register(player)
+        assert "public_key" not in env.get_peers(player)["peers"][0]
+        assert "public_key" not in env.report(host)["peers"][0]
+        result = env.report(host, confirm=[player["peer_id"]])
+        assert result["peers"][0]["public_key"] == pub(player)
+        assert env.get_peers(player)["peers"][0]["public_key"] == pub(host)
+        assert pub(host) != pub(player)
+    elif rid == "reregister-replaces-key":
+        host, player = ready_pair(env)
+        pair = pair_of(env, host, host, player)
+        env.register(player, cands=CAND_2, key=pub(player, salt=1))
+        assert env.raw(host["room_id"], f"PEER#{player['peer_id']}")["public_key"] == pub(player, salt=1)
+        assert env.report(host)["peers"][0]["public_key"] == pub(player, salt=1)
+        env.register(player, cands=CAND_2, key=pub(player, salt=1))   # 같은 본문을 다시 보내도 같다
+        assert env.report(host)["peers"][0]["public_key"] == pub(player, salt=1)
+        assert pair_of(env, host, host, player) == pair
     elif rid == "late-joiner":
         host, player = ready_pair(env)
         pair = pair_of(env, host, host, player)
@@ -1405,6 +1460,9 @@ UNREADABLE = [
     {"id": "departed-nonce-and-token-unreadable", "op": "host_report", "corrupt": ("player", "client_nonce"),
      "set": ("player", "peer_token", {"N": "7"}), "expect": "internal",
      "note": "client_nonce 와 함께 다른 속성도 읽지 못했다. 예외는 client_nonce 하나뿐이다(4.6). 판정 불가이고 지우지 않는다"},
+    {"id": "ready-key-missing", "op": "get_peers", "corrupt": None, "expect": "internal",
+     "note": "4.5. 준비된 쌍의 상대 PEER# 에 public_key 가 없다. 후보와 같은 update 로 쓰므로 정상 저장소에서는 "
+             "없다. 키 없는 원소를 내지 않고 internal 이다. host_report 의 응답도 같다"},
     {"id": "departed-nonce-unreadable", "op": "host_report", "corrupt": ("player", "client_nonce"), "expect": "ok",
      "note": "departed 회수에서 PEER# 의 client_nonce 만 읽지 못했다. PEER#·VIP#·PAIR# 는 지우고 NONCE# 는 "
              "건너뛴다. 피어를 남기는 것보다 낫다 (디렉터 결정)"},
@@ -1431,6 +1489,17 @@ def test_unreadable(env, case):
         env.store.client.update_item(
             TableName=env.store.table, Key={"pk": {"S": room_id}, "sk": {"S": f"PEER#{target['peer_id']}"}},
             UpdateExpression="REMOVE #a", ExpressionAttributeNames={"#a": attr})
+    if case["id"] == "ready-key-missing":
+        env.register(host, cands=CAND_H)
+        env.register(player)
+        env.report(host, confirm=[player["peer_id"]])
+        for target in (host, player):
+            env.store.client.update_item(
+                TableName=env.store.table, Key={"pk": {"S": room_id}, "sk": {"S": f"PEER#{target['peer_id']}"}},
+                UpdateExpression="REMOVE public_key")
+        assert code_of(lambda: env.get_peers(player)) == case["expect"]
+        assert code_of(lambda: env.report(host)) == case["expect"]
+        return
     if case["id"] == "nonce-orphan":
         env.store.client.delete_item(TableName=env.store.table,
                                      Key={"pk": {"S": room_id}, "sk": {"S": f"PEER#{player['peer_id']}"}})
@@ -1495,6 +1564,7 @@ def test_token_compare(env, case, monkeypatch):
     body = {"room_id": who["room_id"], "peer_id": who["peer_id"], "peer_token": token}
     if case["op"] == "register_candidate":
         body["candidates"] = CAND
+        body["public_key"] = pub(who)
     result = env.outcome(case["op"], **body)
     assert (not isinstance(result, str)) is case["right"]
     if not case["right"]:

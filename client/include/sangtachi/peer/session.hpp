@@ -115,6 +115,7 @@
 #include "sangtachi/peer/epoch.hpp"
 #include "sangtachi/telemetry/telemetry.hpp"
 #include "sangtachi/timer.hpp"
+#include "sangtachi/tunnel/crypto.hpp"
 #include "sangtachi/tunnel/packet.hpp"
 #include "sangtachi/tunnel/replay.hpp"
 
@@ -174,6 +175,8 @@ struct SessionConfig {
     std::string peer_name = "-";         // control_plane.md 2.7 표시 이름. 모르면 `-`. counter 줄이 싣는다
     std::uint32_t local_epoch = 0;       // generate_session_epoch. 0 이 아니다 (4.3)
     Nonce attempt_nonce;                 // generate_attempt_nonce (5.1)
+    tunnel::PairKeys keys;               // 4.6 쌍 키. 보낼 때 send, 터널이 열 때 receive 다
+    std::uint32_t first_sequence = 0;    // 4.4 는 0 이다. 시험만 바꿔 번호를 다 쓰는 경계를 본다
 };
 
 struct SessionIo {
@@ -185,7 +188,7 @@ struct SessionIo {
     TransitionFn on_transition;          // 상태가 바뀔 때마다. 비어도 된다
 };
 
-// 수신 패킷 하나. 8.1 공통 검사를 통과했고 그 세션이 활성 상태다.
+// 수신 패킷 하나. 8.1 공통 검사를 통과했고 그 세션이 활성 상태다. payload 는 연 평문이다.
 struct RxPacket {
     tunnel::Header header;
     std::span<const std::byte> payload;
@@ -257,6 +260,10 @@ public:
     [[nodiscard]] std::optional<std::uint32_t> pinned_peer_epoch() const noexcept { return pinned_; }
     [[nodiscard]] std::optional<network::Endpoint> peer_endpoint() const noexcept { return peer_endpoint_; }
     [[nodiscard]] std::uint32_t next_sequence() const noexcept { return next_seq_; }
+    // 4.4: 마지막 번호를 썼다. 그 뒤로는 보내지 않는다.
+    [[nodiscard]] bool sequence_exhausted() const noexcept { return seq_exhausted_; }
+    // 8.1 8번에서 터널이 이 세션 앞으로 온 데이터그램을 여는 키 (4.6).
+    [[nodiscard]] const tunnel::AeadKey& receive_key() const noexcept { return config_.keys.receive; }
     [[nodiscard]] std::size_t renegotiations() const noexcept { return renegotiations_; }
     [[nodiscard]] std::size_t pending_pings() const noexcept { return pending_pings_.size(); }
     [[nodiscard]] std::size_t probe_paths() const noexcept { return probes_.size(); }
@@ -300,7 +307,8 @@ public:
     [[nodiscard]] std::optional<Millis> idle_deadline() const noexcept { return idle_deadline_; }
 
 private:
-    // 송신 하나. sequence 를 할당하고 1 올린 뒤 보낸다 (4.4). 실패해도 번호는 쓴 것이다.
+    // 송신 하나. sequence 를 할당하고 1 올린 뒤 봉인해 보낸다 (4.4, 4.6). 실패해도 번호는 쓴 것이다.
+    // 번호를 다 썼으면 보내지 않고 tx_drop_seq_exhausted 다.
     bool send_packet(tunnel::PacketType type, std::span<const std::byte> payload,
                      const network::Endpoint& to);
     // 후보 집합에 있거나 지금의 peer_endpoint 인가 (위 머리 "후보 집합 밖").
@@ -356,6 +364,7 @@ private:
     std::uint64_t loss_accepted_ = 0;          // 지금 구간에서 baseline 뒤로 수용한 고유 패킷 수
     LossStats loss_totals_;                    // 재협상으로 끝난 구간의 합계
     std::uint32_t next_seq_ = 0;               // 4.4. 그 시도의 첫 송신이 0 이다
+    bool seq_exhausted_ = false;               // 4.4. 0xFFFFFFFF 를 썼다. 같은 nonce 를 다시 쓰지 않는다
     std::optional<network::Endpoint> peer_endpoint_;  // 10.4
 
     std::size_t renegotiations_ = 0;           // 9.5. 시도가 끝날 때까지 회복되지 않는다

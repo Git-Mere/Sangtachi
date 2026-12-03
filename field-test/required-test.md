@@ -8,7 +8,7 @@
 
 | 항목 | 값 |
 |------|-----|
-| 키트 | 스트레치 실측 묶음은 커밋 `c9de2dc` 의 원본이다. Windows 는 GUI 배포물(`scripts/package-gui.ps1 -ServerPin <고정값>`, [`windows-prereq.md`](../docs/kor/windows-prereq.md) 4절), Linux 는 Release 콘솔([`linux-prereq.md`](../docs/kor/linux-prereq.md) 1절, `mere-galaxy` 의 `~/sangtachi-p9r` 은 이 커밋으로 지었다)이다. 서버 고정값은 `deploy/aws.local.md` 에 있다. 이전 키트 `field-kit-p8`(커밋 `3b92ced`)은 v1 터널이라 지금 서버에 붙지 못한다. 이전 태그 `field-kit-p5`, `field-kit-p7`, `field-kit-p7b` 는 남겨 둔다 |
+| 키트 | 스트레치 실측 묶음은 커밋 `3f17618`(`get_peers` 폴링 1초, ADR 0052)의 원본이다. Windows 는 GUI 배포물(`scripts/package-gui.ps1 -ServerPin <고정값>`, [`windows-prereq.md`](../docs/kor/windows-prereq.md) 4절), Linux 는 Release 콘솔([`linux-prereq.md`](../docs/kor/linux-prereq.md) 1절, `mere-galaxy` 의 `~/sangtachi-p9r` 은 이 커밋으로 지었다)이다. 서버 고정값은 `deploy/aws.local.md` 에 있다. 이전 키트 `field-kit-p8`(커밋 `3b92ced`)은 v1 터널이라 지금 서버에 붙지 못한다. 이전 태그 `field-kit-p5`, `field-kit-p7`, `field-kit-p7b` 는 남겨 둔다 |
 | 왜 이 빌드인가 | 서버가 `public_key` 없는 등록을 거절하고 터널이 v2 다([ADR 0051](../docs/kor/decisions/0051-스트레치-5-터널을-x25519-와-chacha20-poly1305-로-암호화하고-인증한다.md)). 시연의 플레이어는 GUI 로 참가하고 호스트로 Linux 기기를 쓴다 |
 | 만드는 법 | [`README.md`](README.md) "준비" 는 `field-kit-p7b` 의 콘솔 키트를 적는다. GUI 배포물과 Linux 빌드는 위 두 절이 적는다 |
 | NFR-2 | Minecraft 시험과 같은 빌드로 파일 전송 시험을 다시 돈다([`roadmap.md`](../docs/kor/roadmap.md) Phase 7 검증, [ADR 0036](../docs/kor/decisions/0036-phase-8-minecraft-검증-키트.md)). 키트를 바꾸면 그 날 Minecraft 전에 한 번 돈다 |

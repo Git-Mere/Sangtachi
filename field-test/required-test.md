@@ -29,10 +29,9 @@
 | 1 | 수락부터 Minecraft 까지 | Linux 콘솔 호스트(`mere-galaxy`)와 Windows GUI 플레이어로 방을 만들고, 호스트가 `approve <이름>` 으로 수락해 Minecraft 접속까지 간다. 이 한 번이 스트레치 1 과 4 의 그 항목을 같이 채운다. 봉인한 터널(스트레치 5)도 이 세션이 지난다 | 스트레치 1, 4 검증 |
 | 2 | 그 구간의 DynamoDB 사용량 | 1번 구간의 CloudWatch 테이블 지표에서 읽기, 쓰기, 스로틀을 본다. 방법은 [`tools/cp-deploy/README.md`](../tools/cp-deploy/README.md) `verify.py` 절의 명령이다 | 스트레치 1 검증 |
 | 3 | TLS 뒤의 요청당 시간 | 1번 구간의 서버 `http.request` 로그의 `ms` 를 TLS 전 값과 견준다. TLS 전 값은 TLS 배포(2026-12-03 00:31 UTC) 전 인스턴스 journal 의 같은 줄이고 git 이 무시하는 `tools/tm-analysis/local/cp-http-request-pre-tls.log` 에 뽑아 두었다(2026-11-01 부터 29,108줄). 스캐너가 보낸 잘못된 요청도 섞여 있으므로 `op` 가 연산 이름인 줄만 견준다 | 스트레치 4 검증 |
-| 4 | 봉인 뒤 RTT, 손실 | RTT 와 손실은 Phase 9 의 세 환경(동일 LAN, 가정망 대 가정망, 가정망 대 핫스팟)을 10회씩 돌려 [`experiments.md`](../docs/kor/experiments.md) 6.2 와 견준다. 실행기는 git 이 무시하는 `.prime/s5/field_run.py`(Phase 9 실행기에 호스트 `approve` 를 더한 것)이고 호스트가 `mere-galaxy` 인 환경에 쓴다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락한다. 수락 대기가 들어가므로 수립 시간은 견주지 않는다. | 스트레치 5 검증 |
-| 5 | MTU 최대 크기 | 태그로 어댑터 여유가 36바이트로 줄었다. [`experiments.md`](../docs/kor/experiments.md) 2장과 같게 `ping -f -l 1372` 와 콘솔 `send 1 1436` 을 보내고 캡처에 IP 조각이 없는지 본다 | 스트레치 5 검증 |
-| 6 | 홀펀칭 인원 | 플레이어 한 명으로 한다. 1번의 Linux 호스트와 Windows 플레이어가 그 한 명이다. 주장하는 인원은 호스트와 플레이어 한 명이다. 더 필요해지면 소유자가 기기를 더 구한다 | 스트레치 2 검증 |
-| 7 | Windows GUI 끼리의 수락 흐름 | Windows GUI 호스트와 Windows GUI 플레이어로 참가 요청 줄, 남은 초, `Accept`, 수락 뒤 `CONNECTED` 와 명부를 사람이 본다. Windows 기기가 둘 있어야 하고 소유자가 두 번째 기기를 구한다. 2026-12-02 에는 Linux 콘솔 호스트와 GUI 플레이어, GUI 호스트와 Linux 콘솔 플레이어만 봤다 | 스트레치 3 검증 |
+| 4 | 봉인 뒤 RTT, 손실 | RTT 와 손실은 Phase 9 의 세 환경(동일 LAN, 가정망 대 가정망, 가정망 대 핫스팟)을 10회씩 돌려 [`experiments.md`](../docs/kor/experiments.md) 6.2 와 견준다. 동일 LAN 10회는 2026-12-03 에 돌았고(10/10 연결) 묶음 줄은 git 이 무시하는 `tools/tm-analysis/local/batches-s5.txt` 에 있다. 두 환경을 마저 돈 뒤 소유자가 CloudShell 에서 `tmanalysis.py --save` 로 레코드를 받는다([`tools/tm-analysis/README.md`](../tools/tm-analysis/README.md)). 실행기는 git 이 무시하는 `.prime/s5/field_run.py`(Phase 9 실행기에 호스트 `approve` 를 더한 것)이고 호스트가 `mere-galaxy` 인 환경에 쓴다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락한다. 수락 대기가 들어가므로 수립 시간은 견주지 않는다. | 스트레치 5 검증 |
+| 5 | 홀펀칭 인원 | 플레이어 한 명으로 한다. 1번의 Linux 호스트와 Windows 플레이어가 그 한 명이다. 주장하는 인원은 호스트와 플레이어 한 명이다. 더 필요해지면 소유자가 기기를 더 구한다 | 스트레치 2 검증 |
+| 6 | Windows GUI 끼리의 수락 흐름 | Windows GUI 호스트와 Windows GUI 플레이어로 참가 요청 줄, 남은 초, `Accept`, 수락 뒤 `CONNECTED` 와 명부를 사람이 본다. Windows 기기가 둘 있어야 하고 소유자가 두 번째 기기를 구한다. 2026-12-02 에는 Linux 콘솔 호스트와 GUI 플레이어, GUI 호스트와 Linux 콘솔 플레이어만 봤다 | 스트레치 3 검증 |
 
 **준비.** 실측 전에 `mere-galaxy` 의 Wi-Fi 절전을 끈다(`docs/kor/plan.md` 시험 기기 절). GUI 배포물은 그날 위 키트대로 만든다.
 

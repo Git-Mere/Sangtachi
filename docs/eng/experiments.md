@@ -22,11 +22,12 @@ The measurement that fixed the adapter MTU 1400 of [`protocol.md`](protocol.md) 
 | Path | One path between two homes' Wi-Fi and home routers |
 | Inner maximum size | `ping -f -l 1372` succeeded 4/4. `-l 1373` was refused because of DF. 1372 is the adapter MTU 1400 minus the IPv4 header 20 and the ICMP header 8 |
 | Tunnel maximum size | Console `send 1 1452` arrived from B to A as one outer IPv4 packet of 1500 bytes. There were no IP fragments in the whole capture |
+| Re-measured after sealing | Two machines under one Wi-Fi router (same LAN), both directions. A 1372-byte inner `ping` with DF set succeeded 4/4 and 1373 was refused. Its outer packet is 1464 bytes of IPv4. Console `send 1 1436` went as one outer IPv4 packet of 1500 bytes. There were no IP fragments in the whole capture |
 
 **Paths this value does not cover.**
 
-- The maximum size was seen in only one direction (B to A) of one path
-- The outer packet is at most 1464 bytes (adapter MTU 1400 plus the tunnel header, tag, and UDP and IPv4 headers). The maximum size above was measured before the tag existed. If the path MTU is smaller than that, it goes as IP fragments because DF is not set. Whether fragments pass middleboxes and NATs was not measured
+- The path between two homes was measured in only one direction (B to A), before the tag existed. Since the tag, only the same-LAN path was measured
+- The outer packet is at most 1464 bytes (adapter MTU 1400 plus the tunnel header, tag, and UDP and IPv4 headers). If the path MTU is smaller than that, it goes as IP fragments because DF is not set. Whether fragments pass middleboxes and NATs was not measured
 - Runs over a VPN and enterprise networks were not measured. Mobile tethering carried the chapter 3 session below, but its maximum size was not measured separately
 
 ## 3. Minecraft Session

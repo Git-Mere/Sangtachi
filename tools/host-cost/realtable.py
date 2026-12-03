@@ -103,9 +103,11 @@ def full_room(port, players, candidates, tag):
 
     def cands(base):
         return [{"ip": "203.0.113.7", "port": base + k, "kind": "reflexive"} for k in range(candidates)]
-    must(call(port, "register_candidate", {**auth, "candidates": cands(40000)}), "register_candidate host")
+    must(call(port, "register_candidate", {**auth, "public_key": secrets.token_hex(32), "candidates": cands(40000)}),
+         "register_candidate host")
     for i, p in enumerate(joined):
         must(call(port, "register_candidate", {"room_id": room, "peer_id": p["peer_id"], "peer_token": p["peer_token"],
+                                               "public_key": secrets.token_hex(32),  # control_plane.md 4.4. 형식만 본다
                                                "candidates": cands(41000 + i * 10)}), "register_candidate")
     r = must(call(port, "host_report", {**auth, "confirm": [p["peer_id"] for p in joined]}), "host_report confirm")
     if len(r["confirmed"]) != len(joined):

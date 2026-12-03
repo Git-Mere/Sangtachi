@@ -1611,6 +1611,7 @@ The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the
 - Interoperability. The harness's Python implementation and the client produce the same bytes on the same test vectors
 - Fuzz stage 2 raises `drop_bad_tag` and the counters after it together (Phase 5 verification)
 - `scripts/test.ps1 -Full`, and `-Slow` when closing this item. Includes the round trip at the boundary size 1436
+- Real table. Measure the reads again over the worst minute, while nine players wait for acceptance together and poll every 0.5 seconds. `public_key` made the items larger ([`control_plane.md`](control_plane.md) 7.6). It writes and deletes test items, so it needs owner approval
 - Field run. In the same environment batch as Phase 9, compare RTT, loss, and host CPU before and after sealing. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
   the maximum size check of [`experiments.md`](experiments.md) chapter 2. Run this during the stretch field-run batch
 

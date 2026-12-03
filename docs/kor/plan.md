@@ -7,7 +7,7 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1 과 4 는 제어 서버 배포까지 끝났다. 2 와 3 은 끝났다(`M = 10`). 5 는 서버 배포가 남았다. 홀펀칭 인원과 1, 4, 5 의 실측은 스트레치 실측 묶음에서 한다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1 과 4 는 제어 서버 배포까지 끝났다. 2 와 3 은 끝났다(`M = 10`). 5 는 제어 서버 배포까지 끝났다. 홀펀칭 인원과 1, 4, 5 의 실측은 스트레치 실측 묶음에서 한다 |
 | 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 스트레치 1, 4, 5 의 실측을 한 번에 한다 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
@@ -16,8 +16,7 @@
 
 | 무엇 | 누가 | 메모 |
 |------|------|------|
-| 스트레치 5 서버 배포 | 소유자 승인 뒤 에이전트 | `register_candidate` 가 `public_key` 를 요구하므로 옛 클라이언트는 새 서버에 등록하지 못한다. 배포 절차는 `tools/cp-deploy` README 다. 배포한 뒤 두 실측 기기의 Release 빌드(`Release-p9`, `~/sangtachi-p9r`)를 다시 짓는다 |
-| 스트레치 실측 묶음 | 소유자와 에이전트 | 위 배포 뒤. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실측 항목이다. 스트레치 5 는 봉인 전후 비교라 봉인 전 기준값은 Phase 9 결과를 쓴다. `field-test/required-test.md` 에 스트레치 5 항목을 더한다 |
+| 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `c9de2dc` 로 다시 지었다. 그 뒤 클라이언트 코드가 바뀌면 다시 짓는다. 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실제 테이블 항목과 실측 항목이다. 실제 테이블 측정은 시험 항목을 쓰고 지우므로 소유자 승인 뒤 한다. `public_key` 로 10명 방의 폴링 한 번이 2 RCU 가 될 것으로 추정한다(`control_plane.md` 7.6). 넘으면 RCU 를 올릴지 소유자가 정한다. 스트레치 5 는 봉인 전후 비교라 봉인 전 기준값은 Phase 9 결과를 쓴다. `field-test/required-test.md` 에 스트레치 5 항목을 더한다 |
 | `.prime/stretch-plan.md` 정리 | 소유자 | 4절 내용은 ADR 0051 과 살아 있는 문서로 옮겼다. git 이 무시하는 초안이라 지울지는 소유자가 정한다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.

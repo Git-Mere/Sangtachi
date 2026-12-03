@@ -35,6 +35,11 @@ _LOCK = threading.Lock()
 
 
 _RUN_TAG = secrets.token_hex(3)
+
+
+def public_key() -> str:
+    """register_candidate 의 public_key. 형식만 맞으면 된다(control_plane.md 4.4). 이 도구는 터널을 열지 않는다."""
+    return secrets.token_hex(32)
 _NAMES = itertools.count()
 
 
@@ -114,11 +119,11 @@ def flow(host: str, players: int, concurrent: bool, retry: bool) -> list[str]:
     if not joined:
         raise DeployError("참가한 플레이어가 없다")
 
-    must(call(host, "register_candidate", {**auth_h, "candidates": [
+    must(call(host, "register_candidate", {**auth_h, "public_key": public_key(), "candidates": [
         {"ip": "198.51.100.9", "port": 40000, "kind": "reflexive"}]}), "register_candidate host")
     for i, p in enumerate(joined):
         must(call(host, "register_candidate", {"room_id": room, "peer_id": p["peer_id"], "peer_token": p["peer_token"],
-                                               "candidates": [{"ip": "203.0.113.7", "port": 51000 + i,
+                                               "public_key": public_key(), "candidates": [{"ip": "203.0.113.7", "port": 51000 + i,
                                                                "kind": "reflexive"}]}), "register_candidate")
     for p in joined:
         r = must(call(host, "get_peers", {"room_id": room, "peer_id": p["peer_id"], "peer_token": p["peer_token"]}),
@@ -152,7 +157,7 @@ def soak(host: str, seconds: int) -> list[str]:
                for _ in range(4)]
     for i, p in enumerate(players):
         must(call(host, "register_candidate", {"room_id": room, "peer_id": p["peer_id"], "peer_token": p["peer_token"],
-                                               "candidates": [{"ip": "203.0.113.7", "port": 51000 + i,
+                                               "public_key": public_key(), "candidates": [{"ip": "203.0.113.7", "port": 51000 + i,
                                                                "kind": "reflexive"}]}), "register_candidate")
     stop = time.monotonic() + seconds
     start_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

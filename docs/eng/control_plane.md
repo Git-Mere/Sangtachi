@@ -526,8 +526,8 @@ close the connection.
 > checks.
 
 > **Why the response limit differs from the request limit.** Request bodies are small, and responses grow
-> with the room size. In a full room where all nine peers have `MAX_CANDIDATES` candidates and 16-letter
-> names, the `host_report` response is about 5.8KB and goes over `MAX_BODY_BYTES`. The value was counted the
+> with the room size. In a full room where all nine peers have `MAX_CANDIDATES` candidates, 16-letter
+> names and a public key, the `host_report` response is about 6.6KB and goes over `MAX_BODY_BYTES`. The value was counted the
 > same way the server serializes ([ADR 0047](decisions/0047-room-limit-raised-to-10.md)).
 
 > **Why a success with wrong types is a transient error.** It cannot be told apart from a response
@@ -2006,6 +2006,7 @@ measured in rooms that have `NAME#` items.
 - The worst case, where nine players all wait for acceptance and poll every 0.5 seconds for 60 seconds, was about 18.7 RCU per second of reads. The throttle metrics had no data points
 - One `Query` of a 10-person room before acceptance was 1 RCU with two candidates and 2 RCU with 8 candidates. That means the whole set of items of one room fits within 4KB or 8KB
 - If peers with many candidates are mixed in, one poll costs 2 RCU and goes over 20. The excess relies on the burst capacity above
+- The measurements above predate `public_key` (4.4) on `PEER#`. Each registered peer's item grows by about 74 bytes. Counted from the 6.3 items, a 10-person room with one or two candidates per peer also goes over 4KB, so one poll costs 2 RCU. This is an unmeasured estimate. It is measured again in the stretch field-run batch ([`roadmap.md`](roadmap.md) Stretch 5 verification)
 - After `host_report` began writing only what changed ([ADR 0046](decisions/0046-host-report-writes-only-what-changed.md)), the same measurements wrote at most about 200 WCU per minute (about 3.4 per second). The worst-case reads stayed at about 18.75 RCU per second and there were no throttles
 
 **The deployment procedure is owned by [`tools/cp-deploy/`](../../tools/cp-deploy/README.md).** The

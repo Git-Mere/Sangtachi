@@ -7,8 +7,8 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1 과 4 는 제어 서버 배포까지 끝났다. 2 와 3 은 끝났다(`M = 10`). 5 는 제어 서버 배포까지 끝났다. 홀펀칭 인원과 1, 4, 5 의 실측은 스트레치 실측 묶음에서 한다 |
-| 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 스트레치 1~5 의 실측을 한 번에 한다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1, 2, 4 는 실측까지 끝났다(`M = 10`). 3 은 GUI 끼리 수락 흐름, 5 는 봉인 뒤 RTT 와 손실의 판정이 남았다 |
+| 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 가정망 대 가정망 10회와 GUI 끼리 수락 흐름이 남았다 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
 
@@ -18,7 +18,7 @@
 
 | # | 무엇 | 누가 | 메모 |
 |---|------|------|------|
-| 1 | 스트레치 실측 묶음 | 소유자와 에이전트 | 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `3f17618` 로 다시 지었다. Windows GUI 배포물(`C:\me\build\test\gui-dist`)은 2026-12-03 에 HEAD `35a1da5` 로 지었다. 그 뒤 커밋은 문서뿐이라 클라이언트 코드는 `3f17618` 과 같다. 남은 항목은 `required-test.md` 가 갖는다(동일 LAN 10회와 MTU 는 끝났다). 절차는 `field-test/required-test.md` "다음에 할 것" 이다. 판정은 `roadmap.md` 스트레치 1 검증의 실측 두 항목, 스트레치 4 검증의 실측 두 항목, 스트레치 5 검증의 실측 항목이다. 봉인 전 기준값은 RTT 와 손실이 Phase 9 결과다. Phase 9 실행기는 호스트 `approve` 를 더한 `.prime/s5/field_run.py` 다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락하고 그 기기용 키트를 만든다. GUI 끼리 수락 흐름은 소유자가 두 번째 Windows 기기를 구한다 |
+| 1 | 스트레치 실측 묶음의 남은 것 | 소유자와 에이전트 | 남은 것은 가정망 대 가정망 10회, GUI 끼리 수락 흐름, 그리고 두 환경의 텔레메트리 판정이다. 항목과 절차는 `field-test/required-test.md` "다음에 할 것" 이 갖는다. 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `3f17618` 이다. Windows GUI 배포물(`C:\me\build\test\gui-dist`)은 HEAD `35a1da5` 로 지었고 클라이언트 코드는 `3f17618` 과 같다. 판정은 `roadmap.md` 스트레치 5 검증의 실측 항목(RTT 와 손실)과 스트레치 3 검증의 GUI 끼리 확인이다. 봉인 전 기준값은 Phase 9 결과다. 실행기는 `.prime/s5/field_run.py` 다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락하고 그 기기용 키트를 만든다. GUI 끼리 수락 흐름은 소유자가 두 번째 Windows 기기를 구한다. 텔레메트리 판정은 소유자가 CloudShell 에서 `tmanalysis.py --save` 를 돌린 뒤 에이전트가 `--load` 로 낸다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.
 

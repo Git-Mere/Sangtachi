@@ -838,7 +838,7 @@ response of 4.6 `host_report`. It is not an error if the host calls it. Like `pe
 - The order of the `peers` elements is not defined. The client does not rely on the order
 - If a player calls it and the room has no `PEER#` for the host, it cannot be decided and is `internal`
 
-The client polls at the interval (500ms) and deadline (60s) of [`protocol.md`](protocol.md)
+The client polls at the interval and deadline of [`protocol.md`](protocol.md)
 section 11 Timers. **That document owns the interval and the deadline.** The numbers are not
 repeated here.
 
@@ -1979,10 +1979,10 @@ per item, and a strongly consistent `Query` uses RCU equal to the total bytes re
 |------|--------|
 | Renewal writes of `host_report` | The single `ROOM` at most once every 30 seconds (step 4 of 4.6). 0.03 WCU/s. Changing the lock writes it once more. The other items about once every 12 hours (6.5 renewal targets) |
 | Reads of `host_report` | Two `Query`s per call (4.6). If the room has just become full it is 40KB, so 10 RCU per `Query` and 20 RCU per call. The interval is set by the previous response, so that call can come 5 seconds later, and the periodic calls alone give a worst case of 4 RCU/s. The immediate call when a session ends adds 20 RCU per call |
-| One player polling with `get_peers` | One `Query` every 0.5 seconds. With 40 items it is 40KB, so 10 RCU, 20 RCU/s. It runs only until ready |
+| One player polling with `get_peers` | One `Query` every second. With 40 items it is 40KB, so 10 RCU, 10 RCU/s. It runs only until ready |
 
 One room fits within 20 for writes. For reads, during the few seconds when nine players poll at the
-same time, polling alone is a worst case of 180 RCU/s, and the `host_report` reads on top of that go
+same time, polling alone is a worst case of 90 RCU/s, and the `host_report` reads on top of that go
 over 20. The excess can be absorbed by burst capacity, where DynamoDB keeps up to 300 seconds of
 unused capacity. It is not guaranteed, though. The same guide says that reserve can be used for
 background work without notice, so throttling can happen. Then the client gets `internal` (the 6.3
@@ -1991,7 +1991,7 @@ joining at the same moment it can go over.
 
 **The table above is the worst case, and the measured values are much smaller.** With
 `tools/cp-deploy/verify.py --soak 180`, a state was kept for 3 minutes in which four players in one
-room poll every 0.5 seconds and the host calls `host_report` every 5 seconds. The maximum of the
+room poll every 0.5 seconds (the polling interval then) and the host calls `host_report` every 5 seconds. The maximum of the
 CloudWatch 1-minute `Sum` divided by 60 was 7.1 RCU/s for reads and 2.6 WCU/s for writes. That means
 one poll is about 1 RCU, which matches the whole set of items of one room fitting within 4KB. In the
 same window the throttle metrics had no data points. `ThrottledRequests` was read per operation (the
@@ -2005,9 +2005,10 @@ measured in rooms that have `NAME#` items.
 
 - The worst case, where nine players all wait for acceptance and poll every 0.5 seconds for 60 seconds, was about 18.7 RCU per second of reads. The throttle metrics had no data points
 - One `Query` of a 10-person room before acceptance was 1 RCU with two candidates and 2 RCU with 8 candidates. That means the whole set of items of one room fits within 4KB or 8KB
-- If peers with many candidates are mixed in, one poll costs 2 RCU and goes over 20. The excess relies on the burst capacity above
-- The measurements above predate `public_key` (4.4) on `PEER#`. Each registered peer's item grows by about 74 bytes. Counted from the 6.3 items, a 10-person room with one or two candidates per peer also goes over 4KB, so one poll costs 2 RCU. This is an unmeasured estimate. It is measured again in the stretch field-run batch ([`roadmap.md`](roadmap.md) Stretch 5 verification)
 - After `host_report` began writing only what changed ([ADR 0046](decisions/0046-host-report-writes-only-what-changed.md)), the same measurements wrote at most about 200 WCU per minute (about 3.4 per second). The worst-case reads stayed at about 18.75 RCU per second and there were no throttles
+- The three measurements above used a 0.5-second polling interval and predate `public_key` (4.4) on `PEER#`
+- Measured again after `public_key`. One `Query` of a 10-person room was 2 RCU with two candidates and 3 RCU with 8 candidates. The same worst case with 0.5-second polling was about 36.7 RCU per second of reads, over 20. There were no throttles. So the polling interval was raised to 1 second ([ADR 0052](decisions/0052-get-peers-polling-interval-raised-to-1-second.md))
+- The same worst case with 1-second polling, with two candidates, is about 18.3 RCU per second from polling alone and about 20.3 if the reads outside polling fall in the same minute (ADR 0052 decision). This is a computed value, not measured. If peers with many candidates are mixed in and one poll costs 3 RCU, it goes over 20, and the excess relies on the burst capacity above
 
 **The deployment procedure is owned by [`tools/cp-deploy/`](../../tools/cp-deploy/README.md).** The
 unit file and deployment commands are not copied here. That tool uploads only committed code, writes

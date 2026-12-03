@@ -617,7 +617,7 @@ TEST_CASE("lobby: timer values match the documents") {
     CHECK(kHostReportFullS == 30);      // HOST_REPORT_FULL_S
     CHECK(kRetryIntervalMs == 1000);    // control_plane.md 8.3
     CHECK(kMaxTries == 3);              // control_plane.md 8.3
-    CHECK(kGetPeersPollMs == 500);      // protocol.md 11장
+    CHECK(kGetPeersPollMs == 1000);     // protocol.md 11장
     CHECK(kGetPeersDeadlineMs == 60000);  // protocol.md 11장
     CHECK(kApprovalWindowMs == 45000);    // protocol.md 11장 승인 창
 }
@@ -1152,7 +1152,7 @@ TEST_CASE("lobby: STUN failure prints one FAIL line and returns to the lobby") {
 
 // ---------------------------------------------------------------- 플레이어 폴링 (protocol.md 11장)
 
-TEST_CASE("lobby: player polls get_peers 500ms after each response") {
+TEST_CASE("lobby: player polls get_peers one polling interval after each response") {
     Sim sim;
     sim.player_polling();
     const Millis registered_at = sim.now;
@@ -2933,7 +2933,7 @@ TEST_CASE("lobby: attempt facts table for the establish record", "[lobby][teleme
         sim.player_to_stun();
         sim.stun_done(true, row.mappings);
         sim.reply(registered());
-        sim.advance(500);  // 폴링
+        sim.advance(kGetPeersPollMs);  // 폴링
         sim.reply(peers({ready(kHostId, row.host_candidates)}));
         REQUIRE(sim.opened.size() == 1);
         const AttemptFacts& f = sim.opened[0].facts;

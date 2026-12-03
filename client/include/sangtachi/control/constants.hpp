@@ -24,7 +24,7 @@ inline constexpr std::uint32_t kHostReportFullS = 30;       // HOST_REPORT_FULL_
 inline constexpr std::uint64_t kRetryIntervalMinMs = 500;   // 8.3. 일시 오류 재시도 간격의 하한
 inline constexpr std::uint64_t kRetryIntervalMs = 1000;     // 8.3. 일시 오류 재시도 간격의 상한
 inline constexpr std::uint32_t kMaxTries = 3;               // 8.3. 첫 시도를 포함해 총 3회
-inline constexpr std::uint64_t kGetPeersPollMs = 500;       // protocol.md 11장. 응답 수신 후
+inline constexpr std::uint64_t kGetPeersPollMs = 1000;      // protocol.md 11장. 응답 수신 후
 inline constexpr std::uint64_t kGetPeersDeadlineMs = 60000; // protocol.md 11장. register_candidate 성공 응답부터
 inline constexpr std::uint64_t kApprovalWindowMs = 45000;   // protocol.md 11장 승인 창. 호스트가 처음 본 때부터
 

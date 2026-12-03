@@ -146,7 +146,7 @@ def flow(host: str, players: int, concurrent: bool, retry: bool) -> list[str]:
 
 
 def soak(host: str, seconds: int) -> list[str]:
-    """roadmap.md Phase 3 검증의 용량 확인용 부하. 방 하나에 플레이어 넷이 들어와 확인 전까지 0.5초마다
+    """roadmap.md Phase 3 검증의 용량 확인용 부하. 방 하나에 플레이어 넷이 들어와 확인 전까지 1초마다
     get_peers 를 부르고(protocol.md 11장), 호스트는 5초마다 host_report 를 부른다(4.6). 확인은 하지
     않고 seconds 동안 그 상태를 유지한 뒤 플레이어를 회수한다. 폴링이 가장 무거운 구간을 오래 만든다.
     """
@@ -174,7 +174,7 @@ def soak(host: str, seconds: int) -> list[str]:
                     polls[0] += 1
                     if not r.get("ok"):
                         bad.append(r.get("error", "?"))
-                time.sleep(0.5)
+                time.sleep(1.0)
         except Exception as exc:  # 스레드 예외는 main 으로 올라가지 않는다
             with _LOCK:
                 bad.append(f"exception:{type(exc).__name__}")
@@ -192,8 +192,8 @@ def soak(host: str, seconds: int) -> list[str]:
     end_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if bad:
         raise DeployError(f"폴링 실패 {len(bad)}건: {sorted(set(bad))}")
-    # 폴러 넷이 0.5초 간격으로 돌았다면 대략 seconds*2*4 번이다. 절반에 못 미치면 부하가 의도보다 작다.
-    if polls[0] < seconds * 4:
+    # 폴러 넷이 1초 간격으로 돌았다면 대략 seconds*4 번이다. 절반에 못 미치면 부하가 의도보다 작다.
+    if polls[0] < seconds * 2:
         raise DeployError(f"폴링이 {polls[0]}번뿐이다. 의도한 부하가 아니다")
     if sorted(r["released"]) != ids or r["peers"]:
         raise DeployError("회수가 플레이어 전부를 지우지 않았다")

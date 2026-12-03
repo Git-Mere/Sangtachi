@@ -420,7 +420,7 @@ PROBE_AGAIN_S = 1.0         # probe5 의 둘째 바퀴. 잠정 경로의 수명 
 FLOOD_INTERVAL_S = 0.05     # flood 는 초당 20회 (roadmap.md Phase 4 무검증 목적지 공통 예산 (a))
 FLOOD_DURATION_S = 10.0
 MAX_FAKES = 8
-PEERS_POLL_S = 0.5          # 가짜 플레이어의 get_peers 간격. protocol.md 11장 폴링 간격과 같다
+PEERS_POLL_S = 1.0          # 가짜 플레이어의 get_peers 간격. protocol.md 11장 폴링 간격과 같다
 FAKE_RECV_POLL_S = 0.02
 CP_CALL_TIMEOUT_S = 10
 # LAN 주소를 고를 때 UDP connect 만 하는 목적지. 문서용 대역(RFC 5737)이라 어디에도 닿지 않고, UDP connect 는
@@ -1219,7 +1219,7 @@ class Harness:
     async def fake_peers(self, peer: FakePeer, creds: dict) -> None:
         """가짜 플레이어. get_peers 를 PEERS_POLL_S 마다 불러 ready 가 참인 호스트의 공개키를 얻으면 멈춘다.
 
-        오류는 host_report 와 같은 표로 다룬다. 성공 응답은 줄을 내지 않는다(0.5초마다라 많다). 얻으면 fake.key 줄이다."""
+        오류는 host_report 와 같은 표로 다룬다. 성공 응답은 줄을 내지 않는다(PEERS_POLL_S 마다라 많다). 얻으면 fake.key 줄이다."""
         while True:
             try:
                 reply = await cp_call(self.cp_port, "get_peers", creds)

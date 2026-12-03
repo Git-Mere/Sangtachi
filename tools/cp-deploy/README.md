@@ -106,7 +106,7 @@ python tools/cp-deploy/verify.py --host <Elastic IP> --pin <고정값> [--player
 - `--concurrent` 는 플레이어가 동시에 참가한다. 실제 테이블에서 트랜잭션 충돌이 난다
   (`control_plane.md` 7.6)
 - `--client-retry` 는 `control_plane.md` 8.3 의 클라이언트 재시도를 흉내 낸다
-- `--soak SECONDS` 는 용량 확인용 부하다. 방 하나에 플레이어 넷이 0.5초마다 `get_peers` 를 부르고
+- `--soak SECONDS` 는 용량 확인용 부하다. 방 하나에 플레이어 넷이 1초마다 `get_peers` 를 부르고
   호스트가 5초마다 `host_report` 를 부르는 상태를 그 시간 동안 유지한다. 끝에 그 구간을 UTC 로 낸다.
   CloudWatch 의 테이블 지표를 그 구간으로 본다(`roadmap.md` Phase 3 검증의 배포 묶음)
 - CloudWatch 지표는 인스턴스에서 읽는다. 역할에 `cloudwatch:GetMetricStatistics` 가 있다

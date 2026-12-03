@@ -1507,7 +1507,7 @@ If the punch starts are misaligned, one side's packets are all discarded at the 
 4. The response carries `elapsed_since_ready_ms` (time elapsed on the server since it recorded that pair as ready) along with
    `punch_delay_ms`. **No absolute time is used.** There is no guarantee client clocks are
    synchronized.
-5. The player polls `get_peers` at 500ms intervals. Up to 60 seconds. The host does not poll; it receives the same values in the responses to its own periodic calls.
+5. The player polls `get_peers` at 1-second intervals. Up to 60 seconds. The host does not poll; it receives the same values in the responses to its own periodic calls.
 6. On receiving a ready response, start the punch after `max(0, punch_delay_ms - elapsed_since_ready_ms)` milliseconds. If negative, start immediately.
 
 **The host does the confirming because one end of the pair is always the host.** If the peer starts
@@ -1519,11 +1519,14 @@ This works even if the peer launches its client 50 seconds late. A pair that is 
 unaffected; only the new pair runs this procedure.
 
 **Bound on the residual skew.** The difference between the two peers' actual punch start times is bounded
-by `polling interval (500ms) + the difference in delivery delay of the two responses`.
+by `polling interval (1s) + one round trip of a poll request + the difference in delivery delay of the two
+responses`.
 
 - The time from the server's readiness decision until each side receives its response is not reflected in
   `elapsed_since_ready_ms`
-- Under typical conditions this is under 1 second, and the 10-second punch interval with 200ms
+- The player waits the polling interval after a response before sending the next request. Right after
+  readiness, seeing it can take the polling interval plus one request round trip
+- Under typical conditions this is a little over 1 second, and the 10-second punch interval with 200ms
   retransmission absorbs it comfortably
 - In an environment that exceeds this bound (e.g. response delays of several seconds) the punch interval
   has to be extended. This document is updated in that case
@@ -1768,7 +1771,7 @@ but it cannot read or change the content; it can only drop or delay it (Chapter 
 |--------|-----|------|-------------|------|
 | STUN retry | 500ms, 1s, 2s (3 times) | STUN request sent | None | Response received |
 | STUN deadline | 5s. **Per server**. A response that arrives late, after the deadline has passed, is not used | First request sent to that server | None | Response from that server |
-| `get_peers` polling | 500ms interval. **Player only** | **Successful `register_candidate` response** | Each response | Ready response for that pair |
+| `get_peers` polling | 1s interval. **Player only** | **Successful `register_candidate` response** | Each response | Ready response for that pair |
 | `get_peers` deadline | 60s. Player only. **Counted per pair** | The moment that peer first appears in a response. For the first peer, the successful `register_candidate` response | None | Ready response for that pair |
 | `host_report` period | 5s while a slot is free, 30s when full. Even when full, 5s while a peer with `ready` false or an unreported `departed`, accept, or reject exists (`control_plane.md` 4.6 interval). **Host only**. The values come from `HOST_REPORT_OPEN_S` and `HOST_REPORT_FULL_S` in `control_plane.md` 2.6 | Successful `create_room` response | Each send. When a session ends, or on an accept, reject, or lock change, it sends immediately without waiting for the period (`control_plane.md` 4.6) | Leaving the room, the first row of the 4.6 error table (the room has ended on the server) |
 | Approval window | 45s. **Host only**. Counted per pair. On expiry the host rejects that join (`control_plane.md` 4.6 Accept and Reject) | When that peer first appears in a `host_report` response with `ready: false` | None | The host's accept or reject, the peer disappearing from the response, the first row of the 4.6 error table |

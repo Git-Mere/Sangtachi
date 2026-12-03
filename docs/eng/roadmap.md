@@ -1538,7 +1538,7 @@ The new `MAX_PEERS` is decided after measuring the host's cost. The rig, the cri
 
 - The measurement results are judged by ADR 0044's criteria, and that judgment is in `M`'s ADR
 - Client and server unit tests. After the participant pool fills `M - 1` seats, the next join is `room_full`. `ROSTER` encodes and decodes correctly with `M` members
-- Real table. `M - 1` players joining at once all get in within the retries. In the worst minute, with `M - 1` players all waiting for acceptance and polling every 0.5 seconds, reads stay within the table RCU in [`control_plane.md`](control_plane.md) 7.6 (the capacity criterion of [ADR 0047](decisions/0047-room-limit-raised-to-10.md))
+- Real table. `M - 1` players joining at once all get in within the retries. In the worst minute, with `M - 1` players all waiting for acceptance and polling at the polling interval ([`protocol.md`](protocol.md) chapter 11), reads stay within the table RCU in [`control_plane.md`](control_plane.md) 7.6 (the capacity criterion of [ADR 0047](decisions/0047-room-limit-raised-to-10.md))
 - A `lobby-check` case with capacity `M` in `scripts/test.ps1 -Full`
 - Hole punching is claimed only up to the head count measured with real devices. That field run happens in the stretch field-run batch
 
@@ -1611,7 +1611,7 @@ The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the
 - Interoperability. The harness's Python implementation and the client produce the same bytes on the same test vectors
 - Fuzz stage 2 raises `drop_bad_tag` and the counters after it together (Phase 5 verification)
 - `scripts/test.ps1 -Full`, and `-Slow` when closing this item. Includes the round trip at the boundary size 1436
-- Real table. Measure the reads again over the worst minute, while nine players wait for acceptance together and poll every 0.5 seconds. `public_key` made the items larger ([`control_plane.md`](control_plane.md) 7.6). It writes and deletes test items, so it needs owner approval
+- Real table. Measure the reads again over the worst minute, while nine players wait for acceptance together and poll at the polling interval ([`protocol.md`](protocol.md) chapter 11). `public_key` made the items larger ([`control_plane.md`](control_plane.md) 7.6). It writes and deletes test items, so it needs owner approval
 - Field run. In three Phase 9 environments (same LAN, home to home, home to hotspot), measure RTT and loss after sealing and compare them with [`experiments.md`](experiments.md) 6.2.
   Measure host CPU again with the host cost rig of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) and compare it with the values from then. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
   the maximum size check of [`experiments.md`](experiments.md) chapter 2. Run this during the stretch field-run batch

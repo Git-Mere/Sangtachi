@@ -7,8 +7,8 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1, 2, 4 는 실측까지 끝났다(`M = 10`). 3 은 GUI 끼리 수락 흐름, 5 는 봉인 뒤 RTT 와 손실의 판정이 남았다 |
-| 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 가정망 대 가정망 10회와 GUI 끼리 수락 흐름이 남았다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1~4 는 실측까지 끝났다(`M = 10`). 5 는 봉인 뒤 RTT 와 손실의 텔레메트리 판정이 남았다 |
+| 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 남은 실측 없음 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
 
@@ -18,7 +18,7 @@
 
 | # | 무엇 | 누가 | 메모 |
 |---|------|------|------|
-| 1 | 스트레치 실측 묶음의 남은 것 | 소유자와 에이전트 | 남은 것은 가정망 대 가정망 10회, GUI 끼리 수락 흐름, 그리고 두 환경의 텔레메트리 판정이다. 항목과 절차는 `field-test/required-test.md` "다음에 할 것" 이 갖는다. 두 기기의 Release 콘솔 빌드(`Release-p9`, `~/sangtachi-p9r`)는 `3f17618` 이다. Windows GUI 배포물(`C:\me\build\test\gui-dist`)은 HEAD `35a1da5` 로 지었고 클라이언트 코드는 `3f17618` 과 같다. 판정은 `roadmap.md` 스트레치 5 검증의 실측 항목(RTT 와 손실)과 스트레치 3 검증의 GUI 끼리 확인이다. 봉인 전 기준값은 Phase 9 결과다. 실행기는 `.prime/s5/field_run.py` 다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락하고 그 기기용 키트를 만든다. GUI 끼리 수락 흐름은 소유자가 두 번째 Windows 기기를 구한다. 텔레메트리 판정은 소유자가 CloudShell 에서 `tmanalysis.py --save` 를 돌린 뒤 에이전트가 `--load` 로 낸다 |
+| 1 | 봉인 뒤 RTT 와 손실의 텔레메트리 판정 | 소유자, 그다음 에이전트 | 세 환경(동일 LAN, 가정망 대 핫스팟, 가정망 대 가정망) 10회씩은 모두 돌았다. 묶음 줄 셋(`lan`, `home-hotspot`, `home-home`)은 git 이 무시하는 `tools/tm-analysis/local/batches-s5.txt` 에 있다. 소유자가 CloudShell 에서 그 파일을 `~/tm/local/` 에 올리고 `python3 tmanalysis.py --table <텔레메트리 테이블> --region <리전> --batches local/batches-s5.txt --save local/records-s5.json > local/report-s5.md` 를 돈 뒤 두 파일을 넘긴다. 에이전트가 `--batches tools/tm-analysis/local/batches-s5.txt --load tools/tm-analysis/local/records-s5.json` 으로 표를 내 `roadmap.md` 스트레치 5 검증의 실측 항목대로 [`experiments.md`](experiments.md) 6.2 와 견준다. 가정망 대 가정망은 친구의 수락 대기가 들어가 수립 시간은 견주지 않는다. 로그로 본 예비 값과 원본은 git 이 무시하는 `field-test/2026-12-03/` 에 있다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.
 

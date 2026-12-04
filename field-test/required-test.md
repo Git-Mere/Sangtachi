@@ -21,13 +21,8 @@
 시연에서 연결이 실패하거나 끊길 때의 원인 조사는 [`roadmap.md`](../docs/kor/roadmap.md) Phase 8 작업이 갖는다. 소유자의 휴대폰은 Wi-Fi 를 끄고 핫스팟을 켠다. Wi-Fi 가 켜져 있으면
 핫스팟이 학교 망을 거쳐 나간다. 학교 유선 LAN 과 학교 Wi-Fi 의 두 기기는 서로 연결되지 않았고 학교 유선 LAN 에서는 Tailscale 이 막혔다(2026-11-02).
 
-**스트레치 실측에서 남은 것이다.** 수락부터 Minecraft 까지, 그 구간의 DynamoDB 사용량, TLS 뒤 요청당 시간, MTU 최대 크기, 홀펀칭 인원은 2026-12-03 에 끝났다. 판정은 각 항목이 가리키는
-[`roadmap.md`](../docs/kor/roadmap.md) 절의 검증이 갖는다.
-
-| # | 무엇 | 어떻게 | 판정 |
-|---|------|--------|------|
-| 1 | 봉인 뒤 RTT, 손실 | RTT 와 손실은 Phase 9 의 세 환경(동일 LAN, 가정망 대 가정망, 가정망 대 핫스팟)을 10회씩 돌려 [`experiments.md`](../docs/kor/experiments.md) 6.2 와 견준다. 동일 LAN 과 가정망 대 핫스팟 10회는 2026-12-03 에 돌았고(둘 다 10/10 연결) 묶음 줄은 git 이 무시하는 `tools/tm-analysis/local/batches-s5.txt` 에 있다. 남은 것은 가정망 대 가정망이다. 그것을 돈 뒤 소유자가 CloudShell 에서 `tmanalysis.py --save` 로 레코드를 받는다([`tools/tm-analysis/README.md`](../tools/tm-analysis/README.md)). 실행기는 git 이 무시하는 `.prime/s5/field_run.py`(Phase 9 실행기에 호스트 `approve` 를 더한 것)이고 호스트가 `mere-galaxy` 인 환경에 쓴다. 가정망 대 가정망은 친구 기기 `F` 가 호스트라 친구가 매번 수락한다. 수락 대기가 들어가므로 수립 시간은 견주지 않는다. | 스트레치 5 검증 |
-| 2 | Windows GUI 끼리의 수락 흐름 | Windows GUI 호스트와 Windows GUI 플레이어로 참가 요청 줄, 남은 초, `Accept`, 수락 뒤 `CONNECTED` 와 명부를 사람이 본다. Windows 기기가 둘 있어야 하고 소유자가 두 번째 기기를 구한다. 2026-12-02 에는 Linux 콘솔 호스트와 GUI 플레이어, GUI 호스트와 Linux 콘솔 플레이어만 봤다 | 스트레치 3 검증 |
+**스트레치 실측은 모두 돌았다.** 마지막 둘(가정망 대 가정망 10회, Windows GUI 끼리의 수락 흐름)은 2026-12-03 에 끝났다. 남은 것은 봉인 뒤 RTT 와 손실의 텔레메트리 판정이고
+사람이 잴 것이 아니다. 그 일은 [`docs/kor/plan.md`](../docs/kor/plan.md) 가 갖는다.
 
 **준비.** 실측 전에 `mere-galaxy` 의 Wi-Fi 절전을 끈다(`docs/kor/plan.md` 시험 기기 절). GUI 배포물은 그날 위 키트대로 만든다.
 

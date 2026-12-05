@@ -312,3 +312,77 @@ On 2026-11-17, with the commit `5f9f710` build, the control server and the telem
 - One other batch on the same network pair as home network vs hotspot was removed. During it, the phone providing the hotspot was used to watch video. Its RTT median was about 200ms. It was not confirmed that the video was the cause
 - In home network vs home network, A had Tailscale on
 - With only one real failure, no failure rate per mapping behavior can be stated
+
+## 7. Host upload
+
+The upload the host sends for each party size. These are guidance values, not verdicts. [`tools/host-cost`](../../tools/host-cost/README.md) owns what is counted and how. The decisions and rejected alternatives are [ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md) and [ADR 0054](decisions/0054-extend-the-upload-measurement-to-16-and-compare-sent-and-delivered-bytes-directly.md).
+
+### 7.1 Setup
+
+| Item | Value |
+|------|-----|
+| Rig | The stretch 2 host cost rig ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)). The host is `A`; players and Minecraft bots are in network namespaces on `G`. Same LAN, and `G` is on 5 GHz Wi-Fi |
+| Build | A measurement build of commit `67c0f5b` with `MAX_PEERS` changed to 16 and the `ROSTER` size check tied to it adjusted. The measurement control server ran on DynamoDB Local |
+| Load | For each N, a 5-minute gather window (bots stand near spawn) and a 5-minute roam window (bots walk in different directions and load chunks) |
+| Upload | The bridge-side veth transmit counters on `G`, read every second. Outer IP bytes |
+| Date | N = 2, 4, 6, 8, 16 were measured on 2026-12-04, and N = 10, 12 were measured again on 2026-12-05 |
+
+- In the first run N = 10 and 12 failed because the players could not join. Meanwhile `G`'s Wi-Fi had moved from 5 GHz to 2.4 GHz, and the players' control-plane connections timed out. After it returned to 5 GHz, only those two were run again
+- The window files and records of the two runs were merged and analyzed at once. The RTT of N = 10 and 12 was also compared with N = 2 of the first run
+
+### 7.2 Results
+
+Upload values are in Mbps. CPU is the share of one core used by the host process.
+
+| N | Window | Mean | 1-s p95 | 1-s max | Per-player mean (kbps) | Per-player p95 (kbps) | Added bytes | CPU | Median RTT (vs N = 2), ms |
+|---|------|------|---------|----------|--------------------|-------------------|-------------|-----|------------------------------|
+| 2 | gather | 0.08 | 0.13 | 0.16 | 84 | 132 | 33.5% | 0.5% | 11.6 (+0.0) |
+| 2 | roam | 0.11 | 0.14 | 0.18 | 108 | 135 | 34.5% | 0.7% | 14.0 (+0.0) |
+| 4 | gather | 0.22 | 0.34 | 0.49 | 75 | 112 | 34.0% | 1.1% | 8.4 (−3.2) |
+| 4 | roam | 0.37 | 0.43 | 2.81 | 124 | 144 | 36.6% | 2.0% | 10.8 (−3.3) |
+| 6 | gather | 0.40 | 0.54 | 0.79 | 79 | 107 | 33.3% | 1.4% | 24.9 (+13.3) |
+| 6 | roam | 1.07 | 3.73 | 5.78 | 214 | 747 | 21.7% | 2.3% | 8.8 (−5.2) |
+| 8 | gather | 0.52 | 0.83 | 1.09 | 74 | 119 | 33.9% | 1.4% | 6.8 (−4.8) |
+| 8 | roam | 1.70 | 6.41 | 8.90 | 243 | 915 | 22.2% | 2.7% | 11.7 (−2.3) |
+| 10 | gather | 0.67 | 1.01 | 1.49 | 74 | 112 | 33.9% | 1.6% | 10.2 (−1.4) |
+| 10 | roam | 2.39 | 6.36 | 9.53 | 265 | 707 | 23.8% | 3.5% | 10.4 (−3.6) |
+| 12 | gather | 0.79 | 1.23 | 1.88 | 72 | 112 | 34.2% | 2.0% | 7.7 (−3.9) |
+| 12 | roam | 3.29 | 7.53 | 13.06 | 299 | 685 | 22.5% | 4.0% | 10.9 (−3.2) |
+| 16 | gather | 1.11 | 1.67 | 2.89 | 74 | 112 | 33.6% | 2.3% | 12.7 (+1.1) |
+| 16 | roam | 3.73 | 8.60 | 9.47 | 248 | 573 | 25.1% | 5.5% | 9.1 (−4.9) |
+
+- **Standing still, it is about 75 kbps per player and nearly constant regardless of party size.** The 1-second p95 is about 110 kbps per player
+- **Moving around, from N = 6 the per-player mean is 0.21–0.30 Mbps and the 1-second p95 jumps to 0.57–0.92 Mbps.** This is the moment chunks are loaded. At N = 2 and 4 the per-player mean is a small 0.11–0.12 Mbps and the p95 0.14 Mbps. With 16 people the whole host's 1-second p95 is 8.6 Mbps and its 1-second maximum 9.5 Mbps. The largest 1-second maximum was 13.1 Mbps at N = 12
+- The per-player p95 drops a little after N = 8. This looks like each bot's burst not landing in the same second. It was not confirmed
+- **The bytes Sangtachi adds are estimated at about 22–37% of the game bytes.** Computed as 64 bytes added per datagram. The share is high because datagrams are small. The gather window is about 33–34%. The roam window is about 35–37% at N = 2 and 4, and about 22–25% from N = 6, where many chunks are loaded. Only the fixed bytes are subtracted, so control packet payloads and non-tunnel packets passing the bridge mix into the game bytes
+- CPU is 5.5% of one core in the 16-person roam window
+- RTT was more than 10 ms above N = 2 only in the N = 6 gather window. The roam window of the same N and larger N were not, so this is taken as Wi-Fi noise. It was not confirmed
+
+### 7.3 Sent bytes and loss
+
+For each N, the host log and `G`'s counters were compared over the whole run. The host's sent datagrams and `tx_bytes` count only successful `sendto` calls. The veth bytes are the veth bytes
+minus 14 Ethernet, 20 IPv4, and 8 UDP bytes per packet. TCP control-plane responses and broadcasts also pass the veth, so this is approximate. Host send failures are the sum of per-session
+`tx_err_send`, and the loss counted by players is the sum of the last `session.loss` in `G`'s player logs.
+
+| N | Datagrams the host sent | `G` veth packets | veth bytes vs host `tx_bytes` (approx.) | Host send failures `tx_err_send` | Loss counted by players |
+|---|------|------|------|------|------|
+| 2 | 35,538 | 35,667 | 100.12% | 0 | 0/35,531 (0.00%) |
+| 4 | 114,637 | 114,933 | 100.06% | 243 | 243/114,857 (0.21%) |
+| 6 | 205,302 | 205,588 | 100.02% | 1,027 | 1,103/206,260 (0.53%) |
+| 8 | 314,072 | 314,593 | 100.05% | 2,313 | 2,313/316,325 (0.73%) |
+| 10 | 443,543 | 444,212 | 100.04% | 4,282 | 4,282/447,786 (0.96%) |
+| 12 | 580,439 | 581,319 | 100.05% | 10,655 | 10,655/591,013 (1.80%) |
+| 16 | 744,449 | 745,501 | 100.04% | 12,836 | 12,875/757,209 (1.70%) |
+
+- **The loss counted by players nearly matches the host's send failures in number.** The two numbers are equal at N = 2, 4, 8, 10, 12 and differ by 76 at N = 6 and 39 at N = 16. Every failure is `socket.error op=sendto code=10035` (`WSAEWOULDBLOCK`). The host socket's send buffer was full, so that datagram was not sent. Host `A` is on Wi-Fi
+- The remaining difference (76 at N = 6, 39 at N = 16) is not an upper bound on connection loss. `session.loss` does not count gaps at the start and end of a session (`protocol.md` 4.5), while `tx_err_send` counts the whole session. The two counters only show they are consistent with send failures being most of the loss. The veth totals also roughly match what the host sent
+- The upload values in 7.2 are what the host **succeeded** in sending. The number of datagrams the host tried to send is about 1.7% higher at N = 16 over the whole run. The sizes of the failed datagrams and their spread across windows are unknown, so the attempted bytes and Mbps are left undetermined
+- Send failures grow with party size (0.2% at N = 4, 1.8% at N = 12). This looks like the moments when roam bursts exceed how fast the host's Wi-Fi drains. Bursts and failures were not aligned per second
+
+### 7.4 Limits
+
+- The values are for the Minecraft bot load. Human play, other games, and heavily modded servers differ
+- On one LAN there is no narrow limit like a home connection. How many people it takes for RTT and loss to worsen under a narrowed upload was not measured
+- N above 10 is from the measurement build. The product limit is 10 ([ADR 0047](decisions/0047-room-limit-raised-to-10.md))
+- 7.3 uses whole-run totals. It is not split per second
+- Loss and host send failures were compared only as totals. This is consistent with send failures being most of the loss, but cannot attribute each datagram. These values come from a rig whose host is on Wi-Fi, so a wired host may differ

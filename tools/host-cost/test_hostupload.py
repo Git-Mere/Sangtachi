@@ -117,3 +117,50 @@ hcv1-n:       0       0    0    0    0     0          0         0        7      
 
 def test_txsample_sums_bridge_side_veth_transmit_only():
     assert txsample.totals(PROC_NET_DEV) == (1100, 11)
+
+
+@pytest.mark.parametrize("ip_per_packet, ratio", [
+    (64 + 256, 0.25),   # 게임 바이트 256 에 64 를 더했다
+    (64 + 64, 1.0),
+    (64, None),         # 게임 바이트가 없다
+])
+def test_overhead_ratio(ip_per_packet, ratio):
+    s = [(float(t), t * (ip_per_packet + 14), t) for t in range(301)]  # 초마다 한 패킷. 이더넷 머리 14 는 따로 적는다
+    v = hu.overhead_ratio(s, W())
+    assert v == (None if ratio is None else pytest.approx(ratio))
+
+
+def test_overhead_ratio_uses_window_samples_only():
+    s = [(-10.0, 0, 0)] + [(float(t), 10**6 + t * (320 + 14), 10**3 + t) for t in range(301)] + [(400.0, 10**12, 10**6)]
+    assert hu.overhead_ratio(s, W()) == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize("drop", [
+    lambda s: [x for x in s if x[0] >= 3],               # 앞 끝이 비었다
+    lambda s: [x for x in s if not 100 < x[0] < 103],    # 안쪽이 3초 비었다
+    lambda s: s[:150] + [(s[150][0], 0, 0)] + s[151:],   # 카운터가 줄었다
+])
+def test_overhead_ratio_none_when_upload_has_no_value(drop):
+    s = [(float(t), t * (320 + 14), t) for t in range(301)]
+    assert hu.overhead_ratio(drop(s), W()) is None
+
+
+def test_main_prints_per_player(tmp_path, capsys):
+    (tmp_path / "w.txt").write_text("5 roam 0 300\n")
+    rates = [4.0] * 280 + [8.0] * 19 + [40.0]  # 평균 (1120 + 152 + 40) / 300 = 4.373, p95 8, 최대 40 Mbps
+    lines = ["epoch_s,bytes,packets"] + [f"{t},{b},0" for t, b, _ in series(rates)]
+    (tmp_path / "u.csv").write_text("\n".join(lines) + "\n")
+    hu.main(["--windows", str(tmp_path / "w.txt"), "--upload", str(tmp_path / "u.csv")])
+    row = capsys.readouterr().out.splitlines()[-1]
+    assert row.split("|")[6:8] == [" 1093 ", " 2000 "]  # 평균과 p95 를 플레이어 넷으로 나눴다
+
+
+@pytest.mark.parametrize("n, cells", [(1, ["-", "-"]), (2, ["4000", "8000"]), (5, ["1000", "2000"])])
+def test_per_player(n, cells):
+    assert hu.per_player((4.0, 8.0, 40.0), n) == cells
+
+
+def test_overhead_ratio_counts_packets_not_samples():
+    # 초마다 패킷 셋, 게임 바이트 256 씩. 표본 수로 세면 비율이 1/3 이 된다
+    s = [(float(t), t * 3 * (64 + 256 + 14), t * 3) for t in range(301)]
+    assert hu.overhead_ratio(s, W()) == pytest.approx(64 / 256)

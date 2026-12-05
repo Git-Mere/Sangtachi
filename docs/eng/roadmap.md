@@ -1620,19 +1620,19 @@ The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the
 
 ### Stretch 6: Host upload measurement
 
-The decision is [ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md). The rig and the load are those of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)).
+The decision is [ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md), and extending N to 16 and comparing sent bytes directly is [ADR 0054](decisions/0054-extend-the-upload-measurement-to-16-and-compare-sent-and-delivered-bytes-directly.md). The rig and the load are those of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)).
 
 **Tasks.**
 
-- Rig: a sampler on machine `G` that records the veth transmit counters every second, the measurement runner starting and collecting it for each N, and an analysis script that gives each window's mean, 95th percentile of the 1-second values, and maximum. Under `tools/host-cost`
-- Measure each N with the current product build. Bring the field machines' builds and the measurement control server up to the current code
+- Rig: a sampler on machine `G` that records the veth transmit counters every second, the measurement runner starting and collecting it for each N, and an analysis script that gives each window's mean, 95th percentile and maximum of the 1-second values, per-player values, and the share Sangtachi adds. Under `tools/host-cost`
+- Measure N = 2, 4, 6, 8, 10, 12, 16 with a measurement build of the current code with only `MAX_PEERS` and the `ROSTER` size check tied to it adjusted to 16 (client and measurement control server). This constant is not committed
 
 **Verification.**
 
-- Analysis script unit tests. Mean, percentile, maximum, subtracting the Ethernet header, and the cases with no value. Mutations of each computation are killed
+- Analysis script unit tests. Mean, percentile, maximum, subtracting the Ethernet header, per-player values, the added share, and the cases with no value. Mutations of each computation are killed
 - Sampler unit test. Only the bridge-side veths are summed, not the namespace side or other interfaces
 - One short trial run puts the sampler file in the runner's folder and the analysis script gives values
-- Both windows' values for each N are in [`experiments.md`](experiments.md), together with the CPU, RTT, and tunnel loss from `A` to `G` of the same run
+- Both windows' values for each N are in [`experiments.md`](experiments.md), together with the CPU, RTT, and the comparison of the host's send failures with the loss counted by players of the same run
 
 ---
 

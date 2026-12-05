@@ -1,15 +1,15 @@
 # Plan
 
 **이 파일은 다음 세션의 인수인계다.** 무엇이 남았고 무엇을 먼저 하는지만 적는다. 끝난 일의
-경과는 [`commit_history/`](commit_history/README.md)가 갖는다.
+경과는 `commit_history/` 가 갖는다.
 
 ## 남은 일이 어디에 있는가
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1~4 는 실측까지 끝났다(`M = 10`). 5 는 봉인 뒤 RTT 와 손실의 텔레메트리 판정이 남았다. 6(호스트 업로드 측정)은 도구가 있고 측정이 남았다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1~4 는 실측까지 끝났다(`M = 10`). 5 는 봉인 뒤 RTT 와 손실의 텔레메트리 판정이 남았다. 6(호스트 업로드 측정)은 측정까지 끝났다 |
 | 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 남은 실측 없음 |
-| 대기 | 이 파일 "대기 중인 것" | 없음 |
+| 대기 | 이 파일 "대기 중인 것" | 업로드를 좁힌 측정의 진행 결정, 호스트 송신 실패의 처리 결정 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
 
 ## 다음에 할 일
@@ -19,7 +19,6 @@
 | # | 무엇 | 누가 | 메모 |
 |---|------|------|------|
 | 1 | 봉인 뒤 RTT 와 손실의 텔레메트리 판정 | 소유자, 그다음 에이전트 | 세 환경(동일 LAN, 가정망 대 핫스팟, 가정망 대 가정망) 10회씩은 모두 돌았다. 묶음 줄 셋(`lan`, `home-hotspot`, `home-home`)은 git 이 무시하는 `tools/tm-analysis/local/batches-s5.txt` 에 있다. 소유자가 CloudShell 에서 그 파일을 `~/tm/local/` 에 올리고 `python3 tmanalysis.py --table <텔레메트리 테이블> --region <리전> --batches local/batches-s5.txt --save local/records-s5.json > local/report-s5.md` 를 돈 뒤 두 파일을 넘긴다. 에이전트가 `--batches tools/tm-analysis/local/batches-s5.txt --load tools/tm-analysis/local/records-s5.json` 으로 표를 내 `roadmap.md` 스트레치 5 검증의 실측 항목대로 [`experiments.md`](experiments.md) 6.2 와 견준다. 가정망 대 가정망은 친구의 수락 대기가 들어가 수립 시간은 견주지 않는다. 로그로 본 예비 값과 원본은 git 이 무시하는 `field-test/2026-12-03/` 에 있다 |
-| 2 | 스트레치 6 호스트 업로드 측정 | 소유자와 에이전트 | 도구는 `tools/host-cost` 의 `txsample.py`, `hostupload.py`, `measure.py` 다. 측정 날 할 일: `mere-galaxy` 에 닿는지 확인(지금 SSH 이름이 풀리지 않는다), 두 기기의 빌드와 측정용 제어 서버(`cpserve.py`)를 지금 코드로 맞춤, `txsample.py` 를 `G` 의 작업 폴더에 복사, `netns.sh up 9 ...`, `measure.py --n 2 --window-s 30` 으로 짧은 시험 실행 한 번, 그다음 `--n 2 4 6 8 10`. 결과를 `hostupload.py` 와 `hostcost.py`, `G` 의 플레이어 로그의 `session.loss` 로 내 [`experiments.md`](experiments.md) 에 새 절로 적는다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.
 
@@ -37,7 +36,10 @@ Linux 시험 기기는 `mere-galaxy`(Ubuntu 26.04, `ssh mere@mere-galaxy`)다([A
 
 ## 대기 중인 것
 
-없음.
+| 무엇 | 기다리는 것 |
+|------|-------------|
+| 업로드를 좁힌 측정. "내 프롬프트" 의 `tc` 단계와 계산 모델 검증 | 소유자의 진행 결정. 하면 호스트에서 플레이어로 가는 트래픽 전체를 한 곳에서 함께 좁힌다. 호스트 `A` 는 Windows 라 `G` 쪽에 건다. veth 마다 걸면 합이 (N − 1) 배가 되므로 쓰지 않는다(예: `G` 의 `wlo1` 들어오는 쪽을 ifb 로 돌려 거기에 `tc`). 단계(예: 2, 5, 10 Mbps)와 "튄다" 의 기준(권고: RTT 가 같은 단계 N = 2 대비 +10 ms. 손실은 제한 없는 같은 N, 같은 구간의 실행과 견주고, 호스트의 송신 실패는 같은 실행에서 따로 적는다)을 먼저 정하고 새 ADR 로 남긴다. 한 명당 값은 [`experiments.md`](experiments.md) 7장에 있다 |
+| 호스트의 송신 실패. 업로드 측정에서 호스트 `sendto` 가 `WSAEWOULDBLOCK` 으로 실패해 데이터그램을 버렸다(N = 16 에서 1.7%, [`experiments.md`](experiments.md) 7.3) | 소유자의 결정. 조사해 이슈로 남길지, 소켓 송신 버퍼(`SO_SNDBUF`)를 키우는 것 같은 대책을 볼지. 지금 사양은 그 실패를 `tx_err_send` 로 세고 버린다(`protocol.md` 6장) |
 
 ## 문서 부채
 

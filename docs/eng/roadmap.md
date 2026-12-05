@@ -1491,8 +1491,9 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | macOS client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting. `platform/posix` is the place macOS would share ([ADR 0035](decisions/0035-linux-console-client.md)) |
 | Mobile client | Outside the current target OS list. Amend [`spec.md`](spec.md) C-1 when starting |
 | Room admission control | Even with the room code, nobody gets in without the host's acceptance. See "Stretch 1" below ([ADR 0043](decisions/0043-room-admission-control.md)) |
+| Host upload measurement | Mean and bursts of the host upload needed per party size. See "Stretch 6" below ([ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md)) |
 
-**Order.** The five below are done in this order. If time runs short, cut from the end. The other rows are not done this time.
+**Order.** The six below are done in this order. If time runs short, cut from the end. The other rows are not done this time.
 
 | Order | Item | To decide before starting |
 |:---:|------|------------------|
@@ -1501,6 +1502,7 @@ Start only if Phases 1-9 finish with time to spare. Do not proceed at the expens
 | 3 | GUI polish | None. [ADR 0048](decisions/0048-stretch-3-is-admission-screens-and-member-count-only.md) set the boundary |
 | 4 | Control-plane TLS | None. [ADR 0050](decisions/0050-stretch-4-tls-on-control-plane-and-telemetry-paths.md) decided it. The telemetry path is included too |
 | 5 | Encryption and peer authentication | None. [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the-tunnel-with-x25519-and-chacha20-poly1305.md) decided it |
+| 6 | Host upload measurement | None. [ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md) decided it |
 
 Items 4 and 5 use one crypto library, OpenSSL. [`spec.md`](spec.md) NFR-5 and [`architecture.md`](architecture.md) chapter 11 External dependencies own the approval and the provided scope.
 
@@ -1615,6 +1617,22 @@ The decision is [ADR 0051](decisions/0051-stretch-5-encrypt-and-authenticate-the
 - Field run. In three Phase 9 environments (same LAN, home to home, home to hotspot), measure RTT and loss after sealing and compare them with [`experiments.md`](experiments.md) 6.2.
   Measure host CPU again with the host cost rig of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)) and compare it with the values from then. With adapter MTU 1400 and its changed headroom (36 bytes), it again passes
   the maximum size check of [`experiments.md`](experiments.md) chapter 2. Run this during the stretch field-run batch
+
+### Stretch 6: Host upload measurement
+
+The decision is [ADR 0053](decisions/0053-measure-host-upload-every-second-on-the-player-side-interface.md). The rig and the load are those of stretch 2 ([ADR 0044](decisions/0044-host-cost-measurement-and-criteria-for-larger-rooms.md)).
+
+**Tasks.**
+
+- Rig: a sampler on machine `G` that records the veth transmit counters every second, the measurement runner starting and collecting it for each N, and an analysis script that gives each window's mean, 95th percentile of the 1-second values, and maximum. Under `tools/host-cost`
+- Measure each N with the current product build. Bring the field machines' builds and the measurement control server up to the current code
+
+**Verification.**
+
+- Analysis script unit tests. Mean, percentile, maximum, subtracting the Ethernet header, and the cases with no value. Mutations of each computation are killed
+- Sampler unit test. Only the bridge-side veths are summed, not the namespace side or other interfaces
+- One short trial run puts the sampler file in the runner's folder and the analysis script gives values
+- Both windows' values for each N are in [`experiments.md`](experiments.md), together with the CPU, RTT, and tunnel loss from `A` to `G` of the same run
 
 ---
 

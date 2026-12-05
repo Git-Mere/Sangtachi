@@ -8,6 +8,7 @@
 
 N 마다 새 월드(같은 시드)로 서버를 띄우고, 호스트와 플레이어 N - 1 명, 봇 N - 1 개를 붙인 뒤 모인 구간과 흩어진 구간을
 5분씩 잰다. 결과는 `<폴더>/host.log`, `<폴더>/cpu.csv`, `<폴더>/windows.txt` 이고 hostcost.py 가 판정한다.
+G 에서 txsample.py 가 적은 호스트 업로드는 `<폴더>/upload.csv` 이고 hostupload.py 가 값을 낸다 (ADR 0053).
 """
 
 import argparse
@@ -120,6 +121,11 @@ def run_n(n, a, windows):
                 ssh(a.g, f"sudo rm -rf {gdir}; sudo {g_dir}/players.sh start {n - 1} {room} {shlex.quote(a.server)} "
                          f"{shlex.quote(a.server_pin)} "
                          f"{g_dir}/build/client/sangtachi_client {gdir}")
+                # 리다이렉트도 root 가 연다. 작업 폴더는 sudo players.sh 가 root 로 만들었다
+                sampler = f"setsid python3 {g_dir}/txsample.py --out {gdir}/upload.csv < /dev/null > {gdir}/txsample.err 2>&1 &"
+                ssh(a.g, f"sudo bash -c {shlex.quote(sampler)}")
+                wait_for(lambda: int(ssh(a.g, f"sudo cat {gdir}/upload.csv 2>/dev/null | wc -l").strip() or 0) >= 3, 15,
+                         "upload sampler did not start")  # 머리 줄과 표본 둘
                 wait_for(lambda: count(d / "host.log", r"to=CONNECTED") >= n - 1, 120, "players did not connect")
                 log(f"N={n}: bots")
                 ssh(a.g, f"sudo {g_dir}/bots.sh start {n - 1} 10.100.0.1:25565 {shlex.quote(a.bot_dir)} {gdir}/bots")
@@ -141,7 +147,12 @@ def run_n(n, a, windows):
                         windows.write(f"{n} {kind} {start:.3f} {end:.3f}\n")
                     windows.flush()
             finally:
-                ssh(a.g, f"sudo {g_dir}/bots.sh stop; sudo {g_dir}/players.sh stop")
+                ssh(a.g, f"sudo {g_dir}/bots.sh stop; sudo {g_dir}/players.sh stop; sudo pkill -f '/txsample\\.py --out' || true")
+                upload = ssh(a.g, f"sudo cat {gdir}/upload.csv 2>/dev/null || true")
+                (d / "upload.csv").write_text(upload, encoding="utf-8")
+                if upload.count("\n") < 3:  # 머리 줄과 표본 둘. 예외를 내면 원래 실패의 이유를 덮으므로 적기만 한다
+                    windows.write(f"# N={n} upload not collected\n")
+                    windows.flush()
         finally:
             try:
                 host.stdin.close()
@@ -176,7 +187,7 @@ def main(argv=None):
                 log(f"N={n}: FAILED {exc}")
                 windows.write(f"# N={n} failed: {type(exc).__name__}: {str(exc).splitlines()[0]}\n")
                 windows.flush()
-    for name in ("host.log", "cpu.csv"):
+    for name in ("host.log", "cpu.csv", "upload.csv"):
         with open(a.out / name, "w", encoding="utf-8", newline="\n") as dst:
             for n in a.n:
                 src = a.out / f"N{n}" / name

@@ -7,7 +7,7 @@
 
 | 축 | 출처 | 지금 |
 |----|------|------|
-| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1~4 는 실측까지 끝났다(`M = 10`). 5 는 봉인 뒤 RTT 와 손실의 텔레메트리 판정이 남았다 |
+| 구현 | [`roadmap.md`](roadmap.md) | Phase 1~9 와 스트레치 1~5 의 구현이 끝났다. 1~4 는 실측까지 끝났다(`M = 10`). 5 는 봉인 뒤 RTT 와 손실의 텔레메트리 판정이 남았다. 6(호스트 업로드 측정)은 도구가 있고 측정이 남았다 |
 | 실측 | [`field-test/required-test.md`](../../field-test/required-test.md) | 남은 실측 없음 |
 | 대기 | 이 파일 "대기 중인 것" | 없음 |
 | 문서 부채 | 이 파일 "문서 부채" 절 | 루트 README 의 GUI 스크린샷과 배포물 링크 |
@@ -19,6 +19,7 @@
 | # | 무엇 | 누가 | 메모 |
 |---|------|------|------|
 | 1 | 봉인 뒤 RTT 와 손실의 텔레메트리 판정 | 소유자, 그다음 에이전트 | 세 환경(동일 LAN, 가정망 대 핫스팟, 가정망 대 가정망) 10회씩은 모두 돌았다. 묶음 줄 셋(`lan`, `home-hotspot`, `home-home`)은 git 이 무시하는 `tools/tm-analysis/local/batches-s5.txt` 에 있다. 소유자가 CloudShell 에서 그 파일을 `~/tm/local/` 에 올리고 `python3 tmanalysis.py --table <텔레메트리 테이블> --region <리전> --batches local/batches-s5.txt --save local/records-s5.json > local/report-s5.md` 를 돈 뒤 두 파일을 넘긴다. 에이전트가 `--batches tools/tm-analysis/local/batches-s5.txt --load tools/tm-analysis/local/records-s5.json` 으로 표를 내 `roadmap.md` 스트레치 5 검증의 실측 항목대로 [`experiments.md`](experiments.md) 6.2 와 견준다. 가정망 대 가정망은 친구의 수락 대기가 들어가 수립 시간은 견주지 않는다. 로그로 본 예비 값과 원본은 git 이 무시하는 `field-test/2026-12-03/` 에 있다 |
+| 2 | 스트레치 6 호스트 업로드 측정 | 소유자와 에이전트 | 도구는 `tools/host-cost` 의 `txsample.py`, `hostupload.py`, `measure.py` 다. 측정 날 할 일: `mere-galaxy` 에 닿는지 확인(지금 SSH 이름이 풀리지 않는다), 두 기기의 빌드와 측정용 제어 서버(`cpserve.py`)를 지금 코드로 맞춤, `txsample.py` 를 `G` 의 작업 폴더에 복사, `netns.sh up 9 ...`, `measure.py --n 2 --window-s 30` 으로 짧은 시험 실행 한 번, 그다음 `--n 2 4 6 8 10`. 결과를 `hostupload.py` 와 `hostcost.py`, `G` 의 플레이어 로그의 `session.loss` 로 내 [`experiments.md`](experiments.md) 에 새 절로 적는다 |
 
 Phase 9 그래프를 다시 그리는 법은 `tools/tm-plot` README 다. 입력인 레코드와 CloudWatch 1분 해상도 값은 git 이 무시하는 `tools/tm-analysis/local/` 에 있다.
 

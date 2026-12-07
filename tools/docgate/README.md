@@ -2,6 +2,8 @@
 
 문서 게이트. 크로스 모델 리뷰에 보내기 전에 기계가 먼저 거른다.
 
+`counter` 검사를 뺀 일반판은 개인 설정 레포 AI-Setup 의 `document-workflow` 스킬에 있다. 두 사본은 따로 고친다. 판정을 고치면 다른 쪽에도 같은 문제가 있는지 본다.
+
 ```bash
 python tools/docgate/docgate.py            # 마지막 줄이 VERDICT: pass 여야 한다
 python tools/docgate/docgate.py --claims   # 강한 주장 문구 목록. 종료 코드는 안 바뀐다

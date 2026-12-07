@@ -376,8 +376,9 @@ minus 14 Ethernet, 20 IPv4, and 8 UDP bytes per packet. TCP control-plane respon
 
 - **The loss counted by players nearly matches the host's send failures in number.** The two numbers are equal at N = 2, 4, 8, 10, 12 and differ by 76 at N = 6 and 39 at N = 16. Every failure is `socket.error op=sendto code=10035` (`WSAEWOULDBLOCK`). The host socket's send buffer was full, so that datagram was not sent. Host `A` is on Wi-Fi
 - The remaining difference (76 at N = 6, 39 at N = 16) is not an upper bound on connection loss. `session.loss` does not count gaps at the start and end of a session (`protocol.md` 4.5), while `tx_err_send` counts the whole session. The two counters only show they are consistent with send failures being most of the loss. The veth totals also roughly match what the host sent
-- The upload values in 7.2 are what the host **succeeded** in sending. The number of datagrams the host tried to send is about 1.7% higher at N = 16 over the whole run. The sizes of the failed datagrams and their spread across windows are unknown, so the attempted bytes and Mbps are left undetermined
-- Send failures grow with party size (0.2% at N = 4, 1.8% at N = 12). This looks like the moments when roam bursts exceed how fast the host's Wi-Fi drains. Bursts and failures were not aligned per second
+- The upload values in 7.2 are what the host **succeeded** in sending. The number of datagrams the host tried to send is about 1.7% higher at N = 16 over the whole run. The sizes of the failed datagrams are unknown, so the attempted bytes and Mbps are left undetermined
+- Send failures grow with party size (0.2% at N = 4, 1.8% at N = 12). Most happened outside the measurement windows, while players and bots were joining (about 30 seconds before the gather window). That is 9,483 of 12,836 at N = 16. In the gather window they were 0 at every N
+- When N = 10 and 16 were run again on 2026-12-06 with the same code without setting `SO_SNDBUF`, there were no send failures. The cause was not determined ([issue 0010](issue_history/0010-업로드-측정에서-호스트-sendto-가-wsaewouldblock-으로-실패했다.md))
 
 ### 7.4 Limits
 
@@ -385,4 +386,5 @@ minus 14 Ethernet, 20 IPv4, and 8 UDP bytes per packet. TCP control-plane respon
 - On one LAN there is no narrow limit like a home connection. How many people it takes for RTT and loss to worsen under a narrowed upload was not measured
 - N above 10 is from the measurement build. The product limit is 10 ([ADR 0047](decisions/0047-room-limit-raised-to-10.md))
 - 7.3 uses whole-run totals. It is not split per second
+- The phase where players and bots join was not a window, so it is not in 7.2. In that phase the 1-second upload at N = 16 was 16 to 25 Mbps for about 20 seconds
 - Loss and host send failures were compared only as totals. This is consistent with send failures being most of the loss, but cannot attribute each datagram. These values come from a rig whose host is on Wi-Fi, so a wired host may differ
